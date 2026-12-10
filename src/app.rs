@@ -1,0 +1,640 @@
+//! The Windows program: watch the game window, record on a key press, show a small status window.
+
+use std::error::Error;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, thread};
+
+use bv_recorder::reader::{Frame, Reader};
+use bv_recorder::readout::Readout;
+use bv_recorder::session::{Session, file_name, stamp};
+use bv_recorder::timeline::HULLS;
+use bv_recorder::update::{LATEST, RELEASES, newer};
+use eframe::egui;
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use serde::{Deserialize, Serialize};
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::encoder::ImageFormat;
+use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
+    SecondaryWindowSettings, Settings,
+};
+use windows_capture::monitor::Monitor;
+use windows_capture::window::Window;
+
+/// The game window's title and its window class. Either one identifies it.
+const GAME_TITLE: &str = "Star Citizen";
+const GAME_CLASS: &str = "CryENGINE";
+/// How often the picture is looked at while recording.
+const SAMPLE_EVERY: Duration = Duration::from_millis(100);
+const RECORD_KEY: &str = "Ctrl+F9";
+const FRAME_KEY: &str = "Ctrl+F10";
+/// A capture that was giving pictures and then gives none for this long is started again.
+const STALL: Duration = Duration::from_secs(5);
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Prefs {
+    pilot: String,
+    hull: String,
+    /// `blue` or `red`: which side this pilot flies for, so replays know who shoots at whom.
+    #[serde(default = "blue")]
+    team: String,
+}
+
+fn blue() -> String {
+    "blue".into()
+}
+
+struct Shared {
+    prefs: Prefs,
+    session: Option<Session>,
+    /// The game window is being watched.
+    game: bool,
+    /// A reader that can actually read is installed.
+    reader: bool,
+    last_fix: Option<Instant>,
+    want_frame: bool,
+    /// Titles of the windows that are open, for picking the game by hand when it is not found.
+    titles: Vec<String>,
+    /// A window title picked by hand.
+    pick: Option<String>,
+    /// The picked window changed: drop the running capture and start again.
+    restart: bool,
+    /// Pictures received since the capture started.
+    frames: u64,
+    /// What is being watched, in words.
+    source: String,
+    /// The last capture failure. Stays on show, because the note line is overwritten by everything else.
+    trouble: String,
+    note: String,
+    home: PathBuf,
+    /// A newer release than this one, once GitHub has been asked.
+    update: Option<String>,
+}
+
+type Hub = Arc<Mutex<Shared>>;
+
+fn lock(hub: &Hub) -> MutexGuard<'_, Shared> {
+    hub.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn Beep(freq: u32, millis: u32) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetClassNameW(window: *mut std::ffi::c_void, name: *mut u16, max: i32) -> i32;
+}
+
+/// The window's class name. Asks the window, never the program behind it.
+fn class_of(window: &Window) -> String {
+    let mut name = [0u16; 256];
+    let n = unsafe { GetClassNameW(window.as_raw_hwnd(), name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..n.max(0) as usize])
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(sound: *const u8, module: *mut std::ffi::c_void, flags: u32) -> i32;
+}
+
+static STARTED: &[u8] = include_bytes!("../assets/started.wav");
+static STOPPED: &[u8] = include_bytes!("../assets/stopped.wav");
+static LOST: &[u8] = include_bytes!("../assets/lost.wav");
+
+/// Say it, without waiting for the end. The tones are for a machine that will not play the clip.
+fn say(clip: &'static [u8], tones: &'static [u32]) {
+    // Played from memory, in the background, with no stand-in sound if it fails.
+    const FROM_MEMORY_ASYNC_NO_DEFAULT: u32 = 0x4 | 0x1 | 0x2;
+    if unsafe { PlaySoundW(clip.as_ptr(), std::ptr::null_mut(), FROM_MEMORY_ASYNC_NO_DEFAULT) } == 0 {
+        beep(tones);
+    }
+}
+
+fn beep(tones: &'static [u32]) {
+    thread::spawn(move || {
+        for &f in tones {
+            unsafe { Beep(f, 90) };
+        }
+    });
+}
+
+/// Start a recording, or stop the running one and write its file.
+fn toggle(hub: &Hub) {
+    switch(&mut lock(hub), false);
+}
+
+/// `lost` is the recording ending itself because the ship is gone.
+fn switch(s: &mut Shared, lost: bool) {
+    match s.session.take() {
+        None => {
+            s.session = Some(Session::new(now()));
+            s.note = "Recording.".into();
+            say(STARTED, &[880, 1320]);
+        }
+        Some(done) => {
+            if lost { say(LOST, &[1320, 880, 660]) } else { say(STOPPED, &[1320, 880]) }
+            if done.len() < 2 {
+                s.note = "Nothing saved: no position was read while recording.".into();
+                return;
+            }
+            let dir = s.home.join("recordings");
+            let path = dir.join(file_name(&s.prefs.pilot, done.started));
+            let name = if s.prefs.pilot.trim().is_empty() { "Pilot" } else { s.prefs.pilot.trim() };
+            let timeline = done.timeline(name, &s.prefs.hull, &s.prefs.team);
+            let nose = if timeline.ships[0].samples.iter().any(|x| x.q.is_some()) {
+                "with nose direction"
+            } else {
+                "without nose direction, which could not be worked out"
+            };
+            let lost = if done.lost.is_some() { ", ending with the ship lost," } else { "" };
+            let saved = fs::create_dir_all(&dir).and_then(|_| timeline.save(&path));
+            s.note = match saved {
+                Ok(()) => format!("Saved {} fixes {nose}{lost} to {}", done.len(), path.display()),
+                Err(e) => format!("Could not save the recording: {e}"),
+            };
+        }
+    }
+}
+
+/// Receives each picture of the game window.
+struct Watcher {
+    hub: Hub,
+    reader: Box<dyn Reader>,
+    scratch: Vec<u8>,
+    /// When a picture was last read, to keep to the sampling rate where Windows cannot do it for us.
+    looked: Instant,
+    /// The clock time of the first picture and Windows' own stamp on it, in ten-millionths of a second.
+    anchor: Option<(f64, i64)>,
+}
+
+impl GraphicsCaptureApiHandler for Watcher {
+    type Flags = Hub;
+    type Error = Box<dyn Error + Send + Sync>;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        let reader: Box<dyn Reader> = Box::new(Readout::new());
+        {
+            let mut s = lock(&ctx.flags);
+            s.game = true;
+            s.frames = 0;
+            s.reader = reader.ready();
+        }
+        Ok(Watcher { hub: ctx.flags, reader, scratch: Vec::new(), looked: Instant::now(), anchor: None })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut windows_capture::frame::Frame,
+        _control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        let (want_frame, recording, home) = {
+            let mut s = lock(&self.hub);
+            s.frames += 1;
+            (std::mem::take(&mut s.want_frame), s.session.is_some(), s.home.clone())
+        };
+        if want_frame {
+            let dir = home.join("frames");
+            let path = dir.join(format!("frame_{}.png", stamp(now())));
+            let saved = fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|_| frame.save_as_image(&path, ImageFormat::Png).map_err(|e| e.to_string()));
+            lock(&self.hub).note = match saved {
+                Ok(()) => format!("Saved {}", path.display()),
+                Err(e) => format!("Could not save the frame: {e}"),
+            };
+        }
+        if !recording || self.looked.elapsed() < SAMPLE_EVERY.mul_f32(0.8) {
+            return Ok(());
+        }
+        self.looked = Instant::now();
+        // Windows stamps each picture when it was drawn, which is steadier than the moment it reaches us.
+        // Its stamps count from an arbitrary start, so the first one is tied to the clock.
+        let at = match frame.timestamp() {
+            Ok(stamp) => {
+                let (clock, first) = *self.anchor.get_or_insert((now(), stamp.Duration));
+                clock + (stamp.Duration - first) as f64 / 1e7
+            }
+            Err(_) => now(),
+        };
+        let buffer = frame.buffer()?;
+        let (width, height) = (buffer.width(), buffer.height());
+        let rgba = buffer.as_nopadding_buffer(&mut self.scratch);
+        let fix = self.reader.read(&Frame { rgba, width, height });
+        let mut s = lock(&self.hub);
+        if let Some(fix) = &fix {
+            s.last_fix = Some(Instant::now());
+            if let Some(session) = s.session.as_mut() {
+                session.push(at, fix);
+            }
+        }
+        // A pilot whose ship is gone has other things on their mind than the stop key.
+        if s.session.as_ref().is_some_and(|x| x.over(at)) {
+            switch(&mut s, true);
+            s.note = format!("Ship lost, so the recording ended itself. {}", s.note);
+        }
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        lock(&self.hub).game = false;
+        Ok(())
+    }
+}
+
+fn settings<T: TryInto<windows_capture::settings::GraphicsCaptureItemType>>(item: T, hub: &Hub) -> Settings<Hub, T> {
+    // Older versions of Windows lack some of these options, and asking for one that is missing stops
+    // the capture from starting at all. Ask only for what this machine has.
+    let has = |check: fn() -> Result<bool, windows_capture::graphics_capture_api::Error>| check().unwrap_or(false);
+    Settings::new(
+        item,
+        if has(GraphicsCaptureApi::is_cursor_settings_supported) { CursorCaptureSettings::WithoutCursor } else { CursorCaptureSettings::Default },
+        if has(GraphicsCaptureApi::is_border_settings_supported) { DrawBorderSettings::WithoutBorder } else { DrawBorderSettings::Default },
+        SecondaryWindowSettings::Default,
+        if has(GraphicsCaptureApi::is_minimum_update_interval_supported) {
+            MinimumUpdateIntervalSettings::Custom(SAMPLE_EVERY)
+        } else {
+            MinimumUpdateIntervalSettings::Default
+        },
+        DirtyRegionSettings::Default,
+        ColorFormat::Rgba8,
+        hub.clone(),
+    )
+}
+
+/// Every window title, and the game window: the one picked by hand, or the largest that looks like
+/// the game. The launch picture is a small window of its own with the same title, so size decides.
+/// Only titles and classes are looked at. The game's process is never opened.
+fn find(pick: &Option<String>) -> (Vec<String>, Option<Window>) {
+    let all = Window::enumerate().unwrap_or_default();
+    let titles = all.iter().filter_map(|w| w.title().ok()).filter(|t| !t.trim().is_empty()).collect();
+    let game = all
+        .into_iter()
+        .filter(|w| {
+            let title = w.title().unwrap_or_default();
+            match pick {
+                Some(p) => &title == p,
+                None => title.trim() == GAME_TITLE || class_of(w) == GAME_CLASS,
+            }
+        })
+        .max_by_key(|w| w.width().unwrap_or(0).max(0) as i64 * w.height().unwrap_or(0).max(0) as i64);
+    (titles, game)
+}
+
+enum Ended {
+    /// The window closed or the capture failed.
+    Over,
+    /// The pictures stopped, or the game now has a different window.
+    Moved,
+    /// Another window was picked by hand.
+    Repick,
+    /// The capture ran but no picture ever came.
+    Silent,
+}
+
+/// Watch one thing until it ends. `window` is the game window this is for, and `patience` is how
+/// long to wait for the first picture.
+fn capture<T>(item: T, window: Window, hub: &Hub, patience: Option<Duration>) -> Ended
+where
+    T: TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + 'static,
+{
+    let control = match Watcher::start_free_threaded(settings(item, hub)) {
+        Ok(c) => c,
+        Err(e) => {
+            let mut s = lock(hub);
+            s.note = format!("Could not watch the game: {e}");
+            s.trouble = s.note.clone();
+            return Ended::Over;
+        }
+    };
+    let began = Instant::now();
+    let size = (window.width().unwrap_or(0), window.height().unwrap_or(0));
+    let mut last = (0, Instant::now());
+    let mut checked = Instant::now();
+    let ended = loop {
+        thread::sleep(Duration::from_millis(300));
+        if control.is_finished() {
+            break Ended::Over;
+        }
+        let pick = {
+            let mut s = lock(hub);
+            if std::mem::take(&mut s.restart) {
+                break Ended::Repick;
+            }
+            if s.frames == 0 && patience.is_some_and(|p| began.elapsed() > p) {
+                break Ended::Silent;
+            }
+            if s.frames != last.0 {
+                last = (s.frames, Instant::now());
+            }
+            s.pick.clone()
+        };
+        if last.0 > 0 && last.1.elapsed() > STALL {
+            break Ended::Moved;
+        }
+        // The game swaps its launch picture for the real window without closing the first one.
+        if checked.elapsed() > Duration::from_secs(2) {
+            checked = Instant::now();
+            if find(&pick).1 != Some(window) {
+                break Ended::Moved;
+            }
+            // The same window grown to full size still sends pictures of the size it started at.
+            if (window.width().unwrap_or(0), window.height().unwrap_or(0)) != size {
+                break Ended::Moved;
+            }
+        }
+    };
+    if let Err(e) = control.stop() {
+        let mut s = lock(hub);
+        s.note = format!("The capture stopped: {e}");
+        s.trouble = s.note.clone();
+    }
+    lock(hub).game = false;
+    ended
+}
+
+/// Find the game window and keep a capture running on it for as long as the recorder is open.
+fn watch(hub: Hub) {
+    thread::spawn(move || {
+        loop {
+            let pick = {
+                let mut s = lock(&hub);
+                s.restart = false;
+                s.pick.clone()
+            };
+            let (titles, game) = find(&pick);
+            lock(&hub).titles = titles;
+            if let Some(window) = game {
+                let screen: Option<Monitor> = window.monitor();
+                let name = format!("\"{}\", {} by {}", window.title().unwrap_or_default(), window.width().unwrap_or(0), window.height().unwrap_or(0));
+                lock(&hub).source = format!("window {name}");
+                let mut ended = capture(window, window, &hub, Some(Duration::from_secs(4)));
+                // A game in exclusive full screen gives no picture through its window. Its screen does.
+                if let (Ended::Silent, Some(screen)) = (&ended, screen) {
+                    lock(&hub).source = format!("whole screen, because window {name} gave no picture");
+                    ended = capture(screen, window, &hub, None);
+                }
+                if matches!(ended, Ended::Repick | Ended::Moved) {
+                    continue;
+                }
+            } else {
+                lock(&hub).source.clear();
+            }
+            // Wake early when another window is picked.
+            for _ in 0..10 {
+                thread::sleep(Duration::from_millis(300));
+                if lock(&hub).restart {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+// BlightVeil style guide colours, the same ones the whiteboard uses.
+const DEEP: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x0d, 0x11);
+const INK: egui::Color32 = egui::Color32::from_rgb(0x11, 0x13, 0x18);
+const FIELD: egui::Color32 = egui::Color32::from_rgb(0x18, 0x1b, 0x22);
+const LINE: egui::Color32 = egui::Color32::from_rgb(0x26, 0x2a, 0x33);
+const MINT: egui::Color32 = egui::Color32::from_rgb(0xb7, 0xdf, 0xd9);
+const VEIL: egui::Color32 = egui::Color32::from_rgb(0xa0, 0x17, 0x3e);
+const SIGNAL: egui::Color32 = egui::Color32::from_rgb(0xc2, 0x1e, 0x4d);
+const PAPER: egui::Color32 = egui::Color32::from_rgb(0xe8, 0xe8, 0xe1);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(0x92, 0x97, 0x9e);
+
+/// The BlightVeil word mark and symbol, as plain pixels (four bytes each) so no picture decoder is needed.
+const LOCKUP: (&[u8], [usize; 2]) = (include_bytes!("../assets/lockup.rgba"), [130, 56]);
+const SYMBOL: (&[u8], u32) = (include_bytes!("../assets/symbol.rgba"), 64);
+
+fn theme(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = DEEP;
+    v.window_fill = INK;
+    v.extreme_bg_color = FIELD;
+    v.faint_bg_color = INK;
+    v.override_text_color = Some(PAPER);
+    v.weak_text_color = Some(MUTED);
+    v.hyperlink_color = MINT;
+    v.selection.bg_fill = VEIL;
+    v.selection.stroke = egui::Stroke::new(1.0, PAPER);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, LINE);
+    for (w, edge) in [(&mut v.widgets.inactive, LINE), (&mut v.widgets.hovered, MINT), (&mut v.widgets.active, MINT), (&mut v.widgets.open, MINT)] {
+        w.bg_fill = FIELD;
+        w.weak_bg_fill = FIELD;
+        w.bg_stroke = egui::Stroke::new(1.0, edge);
+    }
+    ctx.set_visuals(v);
+}
+
+struct App {
+    hub: Hub,
+    saved: Prefs,
+    lockup: egui::TextureHandle,
+    // Dropping the manager releases the keys, so it lives as long as the window.
+    _keys: Option<GlobalHotKeyManager>,
+    keys_ok: bool,
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        let mut s = lock(&self.hub);
+        let (mut do_toggle, mut do_frame, mut do_open) = (false, false, false);
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::from_texture(&self.lockup).fit_to_exact_size(egui::vec2(65.0, 28.0)));
+                ui.label(egui::RichText::new("FLIGHT RECORDER").color(MINT).strong().size(16.0));
+            });
+            ui.add_space(8.0);
+            egui::Grid::new("prefs").num_columns(2).show(ui, |ui| {
+                ui.label("Pilot name");
+                ui.add_enabled(s.session.is_none(), egui::TextEdit::singleline(&mut s.prefs.pilot).char_limit(24));
+                ui.end_row();
+                ui.label("Ship");
+                let label = HULLS.iter().find(|h| h.0 == s.prefs.hull).map_or("Gladius", |h| h.1);
+                egui::ComboBox::from_id_salt("hull").selected_text(label).show_ui(ui, |ui| {
+                    for (id, name) in HULLS {
+                        ui.selectable_value(&mut s.prefs.hull, id.to_string(), *name);
+                    }
+                });
+                ui.end_row();
+                ui.label("Team");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut s.prefs.team, "blue".to_string(), "Blue");
+                    ui.selectable_value(&mut s.prefs.team, "red".to_string(), "Red");
+                });
+                ui.end_row();
+            });
+            ui.separator();
+            ui.label(if s.game { "Game: found" } else { "Game: not found" });
+            if !s.source.is_empty() {
+                ui.weak(format!("Watching {}", s.source));
+                ui.weak(format!("Pictures received: {}", s.frames));
+            }
+            if !s.trouble.is_empty() && s.frames == 0 {
+                ui.colored_label(SIGNAL, &s.trouble);
+            }
+            let before = s.pick.clone();
+            let shown = s.pick.clone().unwrap_or_else(|| "Find the game automatically".into());
+            let titles = s.titles.clone();
+            egui::ComboBox::from_id_salt("pick").width(330.0).selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.pick, None, "Find the game automatically");
+                for t in titles {
+                    ui.selectable_value(&mut s.pick, Some(t.clone()), t);
+                }
+            });
+            if s.pick != before {
+                s.restart = true;
+            }
+            let seen = s.last_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            ui.label(if !s.reader {
+                "Position: this build cannot read the position yet"
+            } else if seen {
+                "Position: reading"
+            } else if s.session.is_some() {
+                "Position: not visible. Type r_DisplayInfo 3 in the game console."
+            } else {
+                "Position: checked while recording"
+            });
+            ui.add_space(6.0);
+            let button = match &s.session {
+                Some(session) => format!("Stop recording ({} fixes)", session.len()),
+                None => "Start recording".into(),
+            };
+            ui.horizontal(|ui| {
+                // Red while a recording is running.
+                let fill = if s.session.is_some() { VEIL } else { FIELD };
+                do_toggle = ui.add(egui::Button::new(button).fill(fill)).clicked();
+                ui.weak(RECORD_KEY);
+            });
+            ui.horizontal(|ui| {
+                do_frame = ui.add_enabled(s.game, egui::Button::new("Save a test frame")).clicked();
+                ui.weak(FRAME_KEY);
+            });
+            do_open = ui.button("Open the recorder folder").clicked();
+            if !self.keys_ok {
+                ui.weak("The shortcut keys are taken by another program. Use the buttons.");
+            }
+            ui.add_space(6.0);
+            ui.label(&s.note);
+            ui.add_space(6.0);
+            match &s.update {
+                Some(version) => {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(MINT, format!("Version {version} is out. You have {}.", env!("CARGO_PKG_VERSION")));
+                        if ui.button("Get it").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES));
+                        }
+                    });
+                }
+                None => {
+                    ui.weak(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                }
+            }
+        });
+        if do_frame {
+            s.want_frame = true;
+        }
+        if s.prefs != self.saved {
+            self.saved = s.prefs.clone();
+            if let Ok(json) = serde_json::to_vec_pretty(&self.saved) {
+                let _ = fs::write(s.home.join("bv-recorder.json"), json);
+            }
+        }
+        let home = s.home.clone();
+        drop(s);
+        if do_toggle {
+            toggle(&self.hub);
+        }
+        if do_open {
+            let _ = std::process::Command::new("explorer").arg(home).spawn();
+        }
+    }
+}
+
+/// Ask GitHub once what the latest release is called. The only time the recorder uses the network,
+/// and nothing about the pilot or the game goes with the question.
+fn check_for_update(hub: Hub) {
+    thread::spawn(move || {
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+        let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(10))).build().into();
+        let answer = agent.get(LATEST).header("User-Agent", "bv-flight-recorder").call().and_then(|mut r| r.body_mut().read_to_string());
+        if let Some(version) = answer.ok().and_then(|a| newer(&a, env!("CARGO_PKG_VERSION"))) {
+            lock(&hub).update = Some(version);
+        }
+    });
+}
+
+pub fn run() -> eframe::Result {
+    // Everything the recorder writes goes beside the program, so removing the folder removes it all.
+    let home = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+    let prefs = fs::read(home.join("bv-recorder.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
+        .filter(|p| HULLS.iter().any(|h| h.0 == p.hull))
+        .unwrap_or(Prefs { pilot: String::new(), hull: "gladius".into(), team: blue() });
+    let hub: Hub = Arc::new(Mutex::new(Shared {
+        prefs: prefs.clone(),
+        session: None,
+        game: false,
+        reader: false,
+        last_fix: None,
+        want_frame: false,
+        titles: Vec::new(),
+        pick: None,
+        restart: false,
+        frames: 0,
+        source: String::new(),
+        trouble: String::new(),
+        note: format!("{RECORD_KEY} starts and stops a recording, in the game or here."),
+        home,
+        update: None,
+    }));
+    watch(hub.clone());
+    check_for_update(hub.clone());
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([400.0, 470.0])
+            .with_resizable(false)
+            .with_icon(egui::IconData { rgba: SYMBOL.0.to_vec(), width: SYMBOL.1, height: SYMBOL.1 }),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "BlightVeil Flight Recorder",
+        options,
+        Box::new(move |cc| {
+            theme(&cc.egui_ctx);
+            let lockup = cc.egui_ctx.load_texture("lockup", egui::ColorImage::from_rgba_unmultiplied(LOCKUP.1, LOCKUP.0), egui::TextureOptions::LINEAR);
+            // The keys are registered with Windows, which hands them to the thread that runs the window. The
+            // build that asked Windows for the state of the keyboard instead was blocked as a trojan.
+            let record = HotKey::new(Some(Modifiers::CONTROL), Code::F9);
+            let frame = HotKey::new(Some(Modifiers::CONTROL), Code::F10);
+            let keys = GlobalHotKeyManager::new().ok();
+            let keys_ok = keys.as_ref().is_some_and(|m| m.register_all(&[record, frame]).is_ok());
+            let (key_hub, ctx) = (hub.clone(), cc.egui_ctx.clone());
+            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+                if e.state() != HotKeyState::Pressed {
+                    return;
+                }
+                if e.id() == record.id() {
+                    toggle(&key_hub);
+                } else if e.id() == frame.id() {
+                    lock(&key_hub).want_frame = true;
+                    beep(&[1100]);
+                }
+                ctx.request_repaint();
+            }));
+            Ok(Box::new(App { hub, saved: prefs, lockup, _keys: keys, keys_ok }))
+        }),
+    )
+}

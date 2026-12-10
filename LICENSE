@@ -1,0 +1,26 @@
+BlightVeil Flight Recorder
+Copyright (c) 2026 AdmiralCraig. All rights reserved.
+
+This source is published so that anyone can read it and check what the program does.
+
+You may:
+
+- read the source;
+- download and run the releases published on this repository's Releases page, at no charge;
+- build the program from this source for your own use, including to check that a release matches it.
+
+Anything else needs written permission first. That includes publishing a changed version, passing
+copies on from anywhere but this repository, using the code or parts of it in other software, and
+any commercial use. Permission is usually given: open an issue on this repository and ask.
+
+The BlightVeil name and marks, and the voice clips in the assets folder, are not covered by any
+permission given here.
+
+The libraries this program is built from belong to their authors and stay under their own licences,
+which are listed in Cargo.lock by package and published with each package on crates.io.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

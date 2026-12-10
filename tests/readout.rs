@@ -1,0 +1,97 @@
+//! The reader against the reference screenshots (2560 by 1440).
+//!
+//! Each test picture is the top right corner of a screenshot, 640 by 400, already reduced to
+//! text or not text (one bit a pixel), with every line but the position lines wiped.
+
+use bv_recorder::reader::{Frame, Reader};
+use bv_recorder::readout::Readout;
+
+const W: usize = 640;
+const H: usize = 400;
+
+/// Put a test picture back in the top right corner of a full-size frame.
+fn frame(bits: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let mut rgba = vec![20u8; width * height * 4];
+    for y in 0..H {
+        for x in 0..W {
+            if bits[(y * W + x) / 8] >> (7 - (y * W + x) % 8) & 1 == 1 {
+                let at = (y * width + width - W + x) * 4;
+                rgba[at..at + 3].fill(255);
+            }
+        }
+    }
+    rgba
+}
+
+fn shot(n: u32) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/readout/shot{n}.bits", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+#[test]
+fn prints_what_it_reads() {
+    for n in 1..=5 {
+        let rgba = frame(&shot(n), 1280, 720);
+        let mut reader = Readout::new();
+        for line in reader.lines(&Frame { rgba: &rgba, width: 1280, height: 720 }) {
+            println!("{n}: {line}");
+        }
+    }
+}
+
+/// What the camera line says in each screenshot, read by eye for the first and by the reader for the rest.
+/// The third has a sunset behind the line, too bright to tell text from sky, and must give nothing.
+const SHOTS: [Option<[f64; 3]>; 5] = [
+    Some([6147508.930683, -507671.308876, 5776174.252954]),
+    Some([6157416.939510, -476444.275688, 5783629.242390]),
+    None,
+    Some([6157489.721001, -477990.540298, 5784733.142368]),
+    Some([6157604.637272, -480343.078382, 5786424.222250]),
+];
+
+#[test]
+fn reads_every_screenshot() {
+    for (n, want) in (1..).zip(SHOTS) {
+        let rgba = frame(&shot(n), 1280, 720);
+        let mut reader = Readout::new();
+        let fix = reader.read(&Frame { rgba: &rgba, width: 1280, height: 720 });
+        assert_eq!(fix.as_ref().map(|f| f.pos), want, "shot {n}");
+        if let Some(fix) = fix {
+            assert_eq!(fix.zone.as_deref(), Some("OOC_Stanton_2_Crusader"), "shot {n}");
+        }
+    }
+}
+
+/// The star system line and the root line under it always show the same place.
+#[test]
+fn lines_agree_with_each_other() {
+    for n in 1..=5 {
+        let rgba = frame(&shot(n), 1280, 720);
+        let lines = Readout::new().lines(&Frame { rgba: &rgba, width: 1280, height: 720 });
+        let tail = |label: &str| lines.iter().find(|l| l.contains(label)).map(|l| l[l.find("Pos:").unwrap()..].to_string());
+        let system = tail("Zone: SolarSystem").unwrap_or_else(|| panic!("shot {n}: no system line"));
+        assert_eq!(Some(system), tail("Zone: Root"), "shot {n}");
+        assert!(lines.iter().any(|l| l.ends_with("FOV: 68 Focal: 3.00 FStop: 64.0")) || n == 1, "shot {n}");
+    }
+}
+
+/// The text sits the same distance from the right edge whatever the frame size, and a frame without it reads nothing.
+#[test]
+fn other_frame_sizes_and_empty_frames() {
+    let rgba = frame(&shot(2), 2560, 1440);
+    assert_eq!(Readout::new().read(&Frame { rgba: &rgba, width: 2560, height: 1440 }).map(|f| f.pos), SHOTS[1]);
+    // Fast enough to run ten times a second beside the game, both once the text is found and while still looking.
+    let mut reader = Readout::new();
+    let full = Frame { rgba: &rgba, width: 2560, height: 1440 };
+    reader.read(&full);
+    let start = std::time::Instant::now();
+    for _ in 0..10 {
+        reader.read(&full);
+    }
+    println!("found: {:?} a frame", start.elapsed() / 10);
+    let blank = vec![20u8; 1280 * 720 * 4];
+    let start = std::time::Instant::now();
+    assert!(Readout::new().read(&Frame { rgba: &blank, width: 1280, height: 720 }).is_none());
+    println!("looking: {:?} a frame", start.elapsed());
+    let white = vec![255u8; 1280 * 720 * 4];
+    assert!(Readout::new().read(&Frame { rgba: &white, width: 1280, height: 720 }).is_none());
+}

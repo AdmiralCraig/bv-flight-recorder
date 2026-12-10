@@ -1,0 +1,377 @@
+//! Reads the position out of the game's debug read-out (`r_DisplayInfo 3`).
+//!
+//! The read-out is white fixed-width text, right-aligned in the top right corner of the game
+//! window. Every character sits in its own cell, so reading it is a matter of finding the rows
+//! and comparing each cell with the known character shapes in [`crate::glyphs`].
+//!
+//! Built from, and only checked against, screenshots at 2560 by 1440.
+
+use crate::glyphs::{GLYPHS, ROWS};
+use crate::reader::{Fix, Frame, Reader};
+
+/// Width of one character, in pixels.
+const ADVANCE: f32 = 7.5;
+/// Pixels of a cell that are compared.
+const CELL_W: i32 = 8;
+/// The text is pure white with soft edges. A pixel this bright on every channel is text.
+const INK: u8 = 232;
+/// The corner of the window that is searched.
+const REGION_W: usize = 720;
+const REGION_H: usize = 440;
+/// Most pixels a cell may differ from a shape and still be read as that character.
+const MAX_MISS: u32 = 10;
+/// Characters at the right-hand end of a line used to decide whether a text row starts at a given height.
+const PROBE: i32 = 14;
+
+/// The corner of one frame, reduced to text or not text.
+struct Mask {
+    w: i32,
+    h: i32,
+    ink: Vec<bool>,
+}
+
+impl Mask {
+    fn of(frame: &Frame) -> Option<Mask> {
+        let (fw, fh) = (frame.width as usize, frame.height as usize);
+        if fw < 64 || fh < 64 || frame.rgba.len() < fw * fh * 4 {
+            return None;
+        }
+        let (w, h) = (fw.min(REGION_W), fh.min(REGION_H));
+        let mut ink = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let row = &frame.rgba[(y * fw + (fw - w)) * 4..(y * fw + fw) * 4];
+            ink.extend(row.chunks_exact(4).map(|p| p[0] >= INK && p[1] >= INK && p[2] >= INK));
+        }
+        Some(Mask { w: w as i32, h: h as i32, ink })
+    }
+
+    /// The cell `k` characters from the right-hand end of the row whose capitals start at `top`.
+    fn cell(&self, right: f32, top: i32, k: i32) -> u128 {
+        let x0 = (right - ADVANCE * (k + 1) as f32 + 0.5).floor() as i32;
+        let mut bits = 0u128;
+        for y in top - 2..top - 2 + ROWS as i32 {
+            for x in x0..x0 + CELL_W {
+                let on = x >= 0 && x < self.w && y >= 0 && y < self.h && self.ink[(y * self.w + x) as usize];
+                bits = bits << 1 | on as u128;
+            }
+        }
+        bits
+    }
+}
+
+/// A cell with nothing in its middle six columns is a space, whatever spills in from its neighbours.
+fn blank(cell: u128) -> bool {
+    let mut core = 0u128;
+    for _ in 0..ROWS {
+        core = core << 8 | 0b0111_1110;
+    }
+    cell & core == 0
+}
+
+pub struct Readout {
+    /// Every known shape, also moved one pixel left and right: the text does not land on whole pixels.
+    shapes: Vec<(char, u128)>,
+    /// Distance from the right edge of the frame to the right edge of the text, once found.
+    inset: Option<f32>,
+}
+
+impl Default for Readout {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Readout {
+    pub fn new() -> Self {
+        let mut shapes = Vec::with_capacity(GLYPHS.len() * 3);
+        for (ch, rows) in GLYPHS {
+            for shift in [0i8, -1, 1] {
+                let mut bits = 0u128;
+                for &r in rows {
+                    let r = match shift {
+                        -1 => r << 1,
+                        1 => r >> 1,
+                        _ => r,
+                    };
+                    bits = bits << 8 | r as u128;
+                }
+                shapes.push((*ch, bits));
+            }
+        }
+        Readout { shapes, inset: None }
+    }
+
+    /// The character in a cell and how many pixels it differs by. Unreadable cells come back as `?`.
+    fn classify(&self, cell: u128) -> (char, u32) {
+        if blank(cell) {
+            return (' ', 0);
+        }
+        let (mut best, mut miss) = ('?', u32::MAX);
+        for &(ch, shape) in &self.shapes {
+            let d = (cell ^ shape).count_ones();
+            if d < miss {
+                (best, miss) = (ch, d);
+            }
+        }
+        if miss > MAX_MISS { ('?', miss) } else { (best, miss) }
+    }
+
+    /// Heights at which a row of text starts, best fit first within each row, top to bottom.
+    fn rows(&self, mask: &Mask, right: f32) -> Vec<(i32, i32)> {
+        let mut found: Vec<(i32, i32)> = Vec::new();
+        let (mut run_best, mut run_end): (Option<(i32, i32)>, i32) = (None, -10);
+        for top in 2..mask.h - ROWS as i32 + 2 {
+            // Clean, well matched characters score for the row; unreadable ones count against it.
+            let mut score = 0;
+            for k in 0..PROBE {
+                let (ch, miss) = self.classify(mask.cell(right, top, k));
+                if ch == '?' {
+                    score -= 1;
+                } else if ch != ' ' && miss <= 3 {
+                    score += 1;
+                }
+            }
+            if score >= 5 {
+                if top - run_end > 2 {
+                    found.extend(run_best.take());
+                }
+                if run_best.is_none_or(|b| score > b.1) {
+                    run_best = Some((top, score));
+                }
+                run_end = top;
+            }
+        }
+        found.extend(run_best);
+        found
+    }
+
+    fn line(&self, mask: &Mask, right: f32, top: i32) -> String {
+        let mut out = Vec::new();
+        let mut gap = 0;
+        for k in 0..(mask.w as f32 / ADVANCE) as i32 {
+            let (ch, _) = self.classify(mask.cell(right, top, k));
+            gap = if ch == ' ' { gap + 1 } else { 0 };
+            if gap > 3 {
+                break;
+            }
+            out.push(ch);
+        }
+        out.iter().rev().collect::<String>().trim().to_string()
+    }
+
+    /// Every line of the read-out that could be found, top to bottom.
+    pub fn lines(&mut self, frame: &Frame) -> Vec<String> {
+        let Some(mask) = Mask::of(frame) else { return Vec::new() };
+        let insets: Vec<f32> = match self.inset {
+            Some(i) => vec![i],
+            // Not found yet: try every plausible distance from the edge and keep the one that reads most.
+            None => (4..=20).map(|i| i as f32 * 0.5).collect(),
+        };
+        let mut best: (i32, f32, Vec<(i32, i32)>) = (0, 0.0, Vec::new());
+        for inset in insets {
+            let rows = self.rows(&mask, mask.w as f32 - inset);
+            let total: i32 = rows.iter().map(|r| r.1).sum();
+            if total > best.0 {
+                best = (total, inset, rows);
+            }
+        }
+        // Forget the distance when nothing reads, so a resized window is searched afresh.
+        self.inset = (best.0 >= 30).then_some(best.1);
+        best.2.iter().map(|&(top, _)| self.line(&mask, mask.w as f32 - best.1, top)).collect()
+    }
+}
+
+/// `Zone: NAME Pos: 1.5km -2.25km 3km`, as (name, metres). `None` when any part did not read cleanly.
+fn zone_line(line: &str) -> Option<(String, [f64; 3])> {
+    let rest = &line[line.find("Zone:")? + 5..];
+    let (name, pos) = rest.split_once("Pos:")?;
+    let name = name.split_whitespace().collect::<Vec<_>>().join("_");
+    if name.is_empty() || name.contains('?') {
+        return None;
+    }
+    let mut out = [0.0; 3];
+    let mut parts = pos.split_whitespace();
+    for v in &mut out {
+        let part = parts.next()?;
+        let (number, scale) = match part.strip_suffix("km") {
+            Some(n) => (n, 1000.0),
+            None => (part.strip_suffix('m')?, 1.0),
+        };
+        *v = number.parse::<f64>().ok()? * scale;
+    }
+    parts.next().is_none().then_some((name, out))
+}
+
+fn three(text: &str) -> Option<[f64; 3]> {
+    let mut out = [0.0; 3];
+    let mut parts = text.split_whitespace();
+    for v in &mut out {
+        *v = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Pick the position out of the read-out's lines.
+///
+/// Near a planet or moon the game gives the position in that body's own space, which turns with
+/// it, so ships that are still against the ground are still in the recording. Out in open space
+/// only the star system's space is left.
+/// The zone name given to positions in the star system's own space.
+pub const SYSTEM_ZONE: &str = "SolarSystem";
+
+pub fn fix_from(lines: &[String]) -> Option<Fix> {
+    // The zone lines above the star system's, outermost last: the ship, then the body it flies near, if any.
+    let mut inner: Vec<Option<(String, [f64; 3])>> = Vec::new();
+    let mut system: Option<[f64; 3]> = None;
+    let (mut planet, mut camera, mut view) = (None, None, None);
+    // Any sign of the lines that only show near a planet or moon, readable or not.
+    let mut near_body = false;
+    // The line that places the view near a body. It goes when the view leaves the ship.
+    let mut camera_line = false;
+    for line in lines {
+        near_body |= line.contains("CamPos") || line.contains("Planet") || line.contains("Radius:");
+        if let (Some(at), Some(end)) = (line.find("CamDir:"), line.find("FOV")) {
+            // Pitch, roll and yaw in whole degrees. Roll is the one that stops at 90: past it the game
+            // shows the same attitude with pitch and yaw turned over. Anything outside is a misread.
+            view = line.get(at + 7..end).and_then(three).filter(|v| v[0].abs() <= 180.0 && v[1].abs() <= 90.0 && v[2].abs() <= 180.0);
+        } else if let Some(at) = line.find("CamPos Planet Zone:") {
+            camera_line = true;
+            camera = three(&line[at + 19..]);
+        } else if let Some(at) = line.find("Planet:") {
+            let name = line[at + 7..].split('(').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join("_");
+            planet = (!name.is_empty() && !name.contains('?')).then_some(name);
+        } else if line.contains("Zone:") && line.contains("Pos:") {
+            let read = zone_line(line);
+            let name = line[line.find("Zone:").unwrap() + 5..].trim_start();
+            if name.starts_with("SolarSystem") {
+                system = read.map(|r| r.1);
+            } else if !name.starts_with("Root") && system.is_none() {
+                inner.push(read);
+            }
+        }
+    }
+    // With the ship gone its line goes too, and what is left is where the view drifts.
+    if near_body && inner.len() == 1 && !camera_line {
+        let (zone, pos) = inner.pop()??;
+        return Some(Fix { zone: Some(zone), pos, system, view, out: true });
+    }
+    if !near_body && inner.is_empty() && planet.is_none() && lines.iter().any(|l| l.contains("CamDir:")) {
+        return system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: true });
+    }
+    // The first zone is the ship the pilot sits in. The next one out is the space it flies through.
+    match (inner.into_iter().nth(1), camera, planet) {
+        (Some(Some((zone, pos))), _, _) => Some(Fix { zone: Some(zone), pos, system, view, out: false }),
+        // The body's line did not read (something drawn over it), but the camera's place in the same space did.
+        (_, Some(pos), Some(zone)) => Some(Fix { zone: Some(zone), pos, system, view, out: false }),
+        // The star system's space is only right in open space. Near a body it would show the body's own
+        // motion, so a frame where the body's lines are there but unreadable gives nothing.
+        (None, None, None) if !near_body => system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: false }),
+        _ => None,
+    }
+}
+
+impl Reader for Readout {
+    fn read(&mut self, frame: &Frame) -> Option<Fix> {
+        fix_from(&self.lines(frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|l| l.to_string()).collect()
+    }
+
+    const SHIP: &str = "Zone: RSI Meteor 977248627190 Pos: -0.00m 9.72m 1.51m";
+    const SYSTEM: &str = "Zone: SolarSystem 929911385844 Pos: -18966374.4126km -2669479.1733km 5776.1743km";
+    const ROOT: &str = "Zone: Root Pos: -18966374.4126km -2669479.1733km 5776.1743km";
+
+    #[test]
+    fn near_a_body_uses_the_body() {
+        let fix = fix_from(&lines(&[SHIP, "Zone: OOC Stanton 2 Crusader Pos: 6147.5089km -507.6713km 5776.1743km", SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.zone.as_deref(), Some("OOC_Stanton_2_Crusader"));
+        for (got, want) in fix.pos.iter().zip([6147508.9, -507671.3, 5776174.3]) {
+            assert!((got - want).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn reads_the_view_and_the_star_system_position() {
+        let body = "Zone: OOC Stanton 2a Cellin Pos: 9882.07m -421.1710km 201.2175km";
+        let fix = fix_from(&lines(&["CamDir: -29  12 -107 FOV: 68 Focal: 3.00 FStop: 64.0", SHIP, body, SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.view, Some([-29.0, 12.0, -107.0]));
+        assert_eq!(fix.system.map(|s| s[0].round()), Some(-18966374413.0));
+        // A view no ship could have is a misread.
+        let fix = fix_from(&lines(&["CamDir: -29  12 -707 FOV: 68 Focal: 3.00 FStop: 64.0", SHIP, body, SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.view, None);
+    }
+
+    #[test]
+    fn reads_the_view_when_flying_inverted() {
+        let body = "Zone: OOC Stanton 2a Cellin Pos: 9882.07m -421.1710km 201.2175km";
+        let fix = fix_from(&lines(&["CamDir: -164  12 -107 FOV: 68 Focal: 3.00 FStop: 64.0", SHIP, body, SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.view, Some([-164.0, 12.0, -107.0]));
+        let fix = fix_from(&lines(&["CamDir:  10 112 -107 FOV: 68 Focal: 3.00 FStop: 64.0", SHIP, body, SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.view, None);
+    }
+
+    /// The read-out a moment after the ship blew up: its own line is gone and so is the camera's.
+    #[test]
+    fn a_destroyed_ship_leaves_the_view_out() {
+        let dead = [
+            "CamDir:   0  90  104 FOV: 68 Focal: 10.00 FStop: 64.0",
+            "Zone: OOC Stanton 2a Cellin Pos: 11.5797km -419.8532km 199.8345km",
+            "Zone: SolarSystem 200000000001 Pos: -18987741.4191km -2708610.3704km 199.8345km",
+            "Zone: Root Pos: -18987741.4191km -2708610.3704km 199.8345km",
+            "Planet:OOC Stanton 2a Cellin (Load Complete)",
+            "Radius: 260000.000000 ElevationUnderCam: 535.671875 Altitude 204592.890735",
+        ];
+        let fix = fix_from(&lines(&dead)).unwrap();
+        assert!(fix.out);
+        assert_eq!(fix.zone.as_deref(), Some("OOC_Stanton_2a_Cellin"));
+        // In the ship, the same place is a fix like any other.
+        let alive = [
+            "CamDir:   4   0  115 FOV: 68 Focal: 3.00 FStop: 64.0",
+            "Zone: ANVL Arrow 200000442745 Pos: -0.01m 5.51m 0.55m",
+            dead[1], dead[2], dead[3], dead[4],
+            "CamPos Planet Zone: 11189.640442 -419912.064444 199805.804876",
+            dead[5],
+        ];
+        assert!(!fix_from(&lines(&alive)).unwrap().out);
+        // In open space only the star system is left.
+        let fix = fix_from(&lines(&[dead[0], dead[2], dead[3]])).unwrap();
+        assert!(fix.out);
+        assert!(!fix_from(&lines(&[alive[0], alive[1], dead[2], dead[3]])).unwrap().out);
+    }
+
+    #[test]
+    fn falls_back_to_the_camera_line() {
+        let fix = fix_from(&lines(&[
+            SHIP,
+            "Zone: OOC St??ton 2 Crusader Pos: 6147.50?9km -507.6713km 5776.1743km",
+            SYSTEM,
+            ROOT,
+            "Planet:OOC Stanton 2 Crusader (working) (Load Complete)",
+            "CamPos Planet Zone: 6147508.930683 -507671.308876 5776174.252954",
+        ]))
+        .unwrap();
+        assert_eq!(fix.zone.as_deref(), Some("OOC_Stanton_2_Crusader"));
+        assert_eq!(fix.pos[0], 6147508.930683);
+    }
+
+    #[test]
+    fn open_space_uses_the_star_system() {
+        let fix = fix_from(&lines(&[SHIP, SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.zone.as_deref(), Some("SolarSystem"));
+        assert_eq!(fix.pos[2], 5776174.3);
+    }
+
+    #[test]
+    fn an_unreadable_body_is_not_replaced_by_the_star_system() {
+        assert!(fix_from(&lines(&[SHIP, SYSTEM, ROOT, "Pla?et:OOC????", "CamPos Planet Zone: 6157411.???? 5783625.224256"])).is_none());
+        assert!(fix_from(&lines(&[SHIP, "Zone: OOC ????? Pos: 1km 2km ?km", SYSTEM, ROOT])).is_none());
+        assert!(fix_from(&[]).is_none());
+    }
+}

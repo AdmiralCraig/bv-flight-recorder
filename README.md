@@ -1,0 +1,74 @@
+# BlightVeil Flight Recorder
+
+A small Windows program that records where your ship flies in Star Citizen, so a fight can be
+replayed in [Pilot Development](https://pilotdevelopment.space). Each pilot runs it and gets a
+file. Drop everyone's files into the whiteboard together and it lines them up by the clock.
+
+## What it does and does not do
+
+The game can draw its own position read-out on screen (`r_DisplayInfo 3` in the console). The
+recorder looks at the picture of the game window, the same way a streaming tool does, and reads
+those numbers out of the top right corner.
+
+| It does | It does not |
+|---|---|
+| Find the game by its window title | Open the game's process or read its memory |
+| Watch the picture of the game window while the recorder is open, and read it only while recording | Read the game's files or network traffic |
+| Write recordings to the folder the program is in | Keep the pictures. Each one is read and thrown away |
+| Ask GitHub once, on start, what the latest release is called | Send anything about you, the game or your flights anywhere |
+| Listen for Ctrl+F9 and Ctrl+F10, registered with Windows | Watch any other key |
+
+The whole source is here to check. `src/app.rs` holds everything that touches Windows: the window
+capture, the two keys, the sound and the update check. The rest reads numbers out of a picture and
+writes a file.
+
+## Using it
+
+1. Download `bv-recorder.exe` from the [latest release](https://github.com/AdmiralCraig/bv-flight-recorder/releases/latest) and put it in a folder of its own.
+2. Run it. Type your pilot name, pick your ship and your team.
+3. In the game, open the console and type `r_DisplayInfo 3`.
+4. Press Start recording, or Ctrl+F9. Press it again to stop. A voice says which.
+5. The file is in `recordings`, beside the program. Drop it into Pilot Development.
+
+If your ship is destroyed the recording ends and saves itself.
+
+"Save a test frame" (Ctrl+F10) saves one picture of the game window to `frames`, exactly as the
+recorder sees it. That is the only time a picture is kept.
+
+The program is not signed yet, so Windows will warn about an unknown publisher the first time.
+
+## What a recording holds
+
+Position ten times a second, the direction the nose points and the roll, the moment the ship is
+lost, and your pilot name, ship and team as you typed them. The file is plain JSON, described in
+[docs/timeline-format.md](docs/timeline-format.md).
+
+## Known limits
+
+- Only 2560 by 1440 has been tested. Other resolutions may draw the text at another size and read nothing.
+- The shortcut keys often do not arrive while the game has the keyboard. The buttons always work.
+- Text over a very bright background (a sunrise, a star) cannot be told from the background. Those moments are skipped, never guessed.
+- A recording stays in the space it started in. Flying from a moon out to open space ends the useful part.
+- The view angles are whole degrees, and they are the camera's: look around in the cockpit and the replay's nose follows.
+- A ship counts as lost when the read-out stops showing it for a second. A destroyed ship looks like that, and so does a pilot getting out of the seat.
+- One life per recording. Start a new one after respawning.
+
+## Checking a release
+
+Releases are built by the workflow in `.github/workflows/build.yml` from the tagged source, never
+on anyone's own machine. Each one carries a build attestation, which the GitHub CLI can check:
+
+```
+gh attestation verify bv-recorder.exe --repo AdmiralCraig/bv-flight-recorder
+```
+
+## Building
+
+`cargo test` runs anywhere. `cargo build --release` on Windows builds the program.
+
+## Terms
+
+The source is public so it can be read and checked. Running the published releases is free. Other
+uses need permission first: see [LICENSE](LICENSE), and open an issue to ask.
+
+Not affiliated with Cloud Imperium Games. Star Citizen is their trademark.
