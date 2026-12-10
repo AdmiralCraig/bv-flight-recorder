@@ -47,4 +47,4 @@ team is within 800 m and within 6 degrees of its nose. Ships with no team neithe
 With no orientation at all, the nose follows the direction of travel. A ship needs at least two
 samples. A recording is cut off after 1,000 seconds.
 
-The flight recorder in `recorder/` writes this format, one ship per file, with `clock` and `zone` set.
+This recorder writes this format, one ship per file, with `clock` and `zone` set.
