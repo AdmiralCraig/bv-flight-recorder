@@ -550,12 +550,17 @@ impl eframe::App for App {
             ui.add_space(6.0);
             ui.label(&s.note);
             ui.add_space(6.0);
-            match &s.update {
+            match s.update.clone() {
                 Some(version) => {
                     ui.horizontal(|ui| {
                         ui.colored_label(MINT, format!("Version {version} is out. You have {}.", env!("CARGO_PKG_VERSION")));
                         if ui.button("Get it").clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES));
+                            // Windows opens a web address handed to it in the pilot's own browser. The window
+                            // toolkit's way of doing this is not in this build, and did nothing.
+                            if std::process::Command::new("explorer").arg(RELEASES).spawn().is_err() {
+                                ui.ctx().copy_text(RELEASES.into());
+                                s.note = format!("Could not open the browser. The address is copied: {RELEASES}");
+                            }
                         }
                     });
                 }
