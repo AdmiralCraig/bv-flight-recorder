@@ -24,6 +24,8 @@ pub struct Fix {
     pub view: Option<[f64; 3]>,
     /// The view is not in a ship: the position is where the view is, and the ship is gone or left behind.
     pub out: bool,
+    /// The game's name for the ship the pilot sits in, as it read. Letters that did not read are `?`.
+    pub ship: Option<String>,
 }
 
 pub trait Reader: Send {

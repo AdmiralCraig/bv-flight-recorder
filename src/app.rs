@@ -9,7 +9,7 @@ use std::{fs, thread};
 use bv_recorder::reader::{Frame, Reader};
 use bv_recorder::readout::Readout;
 use bv_recorder::session::{Session, file_name, stamp};
-use bv_recorder::timeline::HULLS;
+use bv_recorder::timeline::{HULLS, hull_of};
 use bv_recorder::update::{LATEST, RELEASES, newer};
 use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -34,6 +34,8 @@ const RECORD_KEY: &str = "Ctrl+F9";
 const FRAME_KEY: &str = "Ctrl+F10";
 /// A capture that was giving pictures and then gives none for this long is started again.
 const STALL: Duration = Duration::from_secs(5);
+/// How long a recording may run without a position before the pilot is told.
+const BLIND: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Prefs {
@@ -56,6 +58,8 @@ struct Shared {
     /// A reader that can actually read is installed.
     reader: bool,
     last_fix: Option<Instant>,
+    /// The hull last read from the game's own name for the ship, so the choice is only made for the pilot once a ship.
+    seen_hull: Option<&'static str>,
     want_frame: bool,
     /// Titles of the windows that are open, for picking the game by hand when it is not found.
     titles: Vec<String>,
@@ -110,6 +114,8 @@ unsafe extern "system" {
 static STARTED: &[u8] = include_bytes!("../assets/started.wav");
 static STOPPED: &[u8] = include_bytes!("../assets/stopped.wav");
 static LOST: &[u8] = include_bytes!("../assets/lost.wav");
+static NO_TELEMETRY: &[u8] = include_bytes!("../assets/no_telemetry.wav");
+static ERROR: &[u8] = include_bytes!("../assets/error.wav");
 
 /// Say it, without waiting for the end. The tones are for a machine that will not play the clip.
 fn say(clip: &'static [u8], tones: &'static [u32]) {
@@ -130,7 +136,24 @@ fn beep(tones: &'static [u32]) {
 
 /// Start a recording, or stop the running one and write its file.
 fn toggle(hub: &Hub) {
-    switch(&mut lock(hub), false);
+    let started = {
+        let mut s = lock(hub);
+        switch(&mut s, false);
+        s.session.as_ref().map(|x| x.started)
+    };
+    // A recording that sees no position is a wasted flight, so say so while there is time to fix it.
+    if let Some(started) = started {
+        let (hub, began) = (hub.clone(), Instant::now());
+        thread::spawn(move || {
+            thread::sleep(BLIND);
+            let mut s = lock(&hub);
+            let same = s.session.as_ref().is_some_and(|x| x.started == started);
+            if same && !s.last_fix.is_some_and(|t| t >= began) {
+                s.note = "No position is being read. Type r_DisplayInfo 3 in the game console.".into();
+                say(NO_TELEMETRY, &[440, 440, 440]);
+            }
+        });
+    }
 }
 
 /// `lost` is the recording ending itself because the ship is gone.
@@ -142,9 +165,9 @@ fn switch(s: &mut Shared, lost: bool) {
             say(STARTED, &[880, 1320]);
         }
         Some(done) => {
-            if lost { say(LOST, &[1320, 880, 660]) } else { say(STOPPED, &[1320, 880]) }
             if done.len() < 2 {
                 s.note = "Nothing saved: no position was read while recording.".into();
+                say(ERROR, &[330, 220]);
                 return;
             }
             let dir = s.home.join("recordings");
@@ -156,8 +179,13 @@ fn switch(s: &mut Shared, lost: bool) {
             } else {
                 "without nose direction, which could not be worked out"
             };
-            let lost = if done.lost.is_some() { ", ending with the ship lost," } else { "" };
             let saved = fs::create_dir_all(&dir).and_then(|_| timeline.save(&path));
+            match &saved {
+                Ok(()) if lost => say(LOST, &[1320, 880, 660]),
+                Ok(()) => say(STOPPED, &[1320, 880]),
+                Err(_) => say(ERROR, &[330, 220]),
+            }
+            let lost = if done.lost.is_some() { ", ending with the ship lost," } else { "" };
             s.note = match saved {
                 Ok(()) => format!("Saved {} fixes {nose}{lost} to {}", done.len(), path.display()),
                 Err(e) => format!("Could not save the recording: {e}"),
@@ -208,6 +236,9 @@ impl GraphicsCaptureApiHandler for Watcher {
             let saved = fs::create_dir_all(&dir)
                 .map_err(|e| e.to_string())
                 .and_then(|_| frame.save_as_image(&path, ImageFormat::Png).map_err(|e| e.to_string()));
+            if saved.is_err() {
+                say(ERROR, &[330, 220]);
+            }
             lock(&self.hub).note = match saved {
                 Ok(()) => format!("Saved {}", path.display()),
                 Err(e) => format!("Could not save the frame: {e}"),
@@ -233,6 +264,11 @@ impl GraphicsCaptureApiHandler for Watcher {
         let mut s = lock(&self.hub);
         if let Some(fix) = &fix {
             s.last_fix = Some(Instant::now());
+            // The read-out names the ship, so the pilot does not have to. Set once a ship, so a choice made by hand after that stands.
+            if let Some(hull) = fix.ship.as_deref().and_then(hull_of).filter(|h| s.seen_hull != Some(*h)) {
+                s.seen_hull = Some(hull);
+                s.prefs.hull = hull.into();
+            }
             if let Some(session) = s.session.as_mut() {
                 session.push(at, fix);
             }
@@ -467,6 +503,9 @@ impl eframe::App for App {
                     }
                 });
                 ui.end_row();
+                ui.label("");
+                ui.weak("Set from the game when a recording starts.");
+                ui.end_row();
                 ui.label("Team");
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut s.prefs.team, "blue".to_string(), "Blue");
@@ -588,6 +627,7 @@ pub fn run() -> eframe::Result {
         game: false,
         reader: false,
         last_fix: None,
+        seen_hull: None,
         want_frame: false,
         titles: Vec::new(),
         pick: None,
@@ -604,7 +644,7 @@ pub fn run() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 470.0])
+            .with_inner_size([400.0, 490.0])
             .with_resizable(false)
             .with_icon(egui::IconData { rgba: SYMBOL.0.to_vec(), width: SYMBOL.1, height: SYMBOL.1 }),
         ..Default::default()
@@ -629,8 +669,14 @@ pub fn run() -> eframe::Result {
                 if e.id() == record.id() {
                     toggle(&key_hub);
                 } else if e.id() == frame.id() {
-                    lock(&key_hub).want_frame = true;
-                    beep(&[1100]);
+                    let mut s = lock(&key_hub);
+                    if s.game {
+                        s.want_frame = true;
+                        beep(&[1100]);
+                    } else {
+                        s.note = "No frame saved: the game window was not found.".into();
+                        say(ERROR, &[330, 220]);
+                    }
                 }
                 ctx.request_repaint();
             }));

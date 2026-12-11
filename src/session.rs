@@ -165,7 +165,7 @@ mod tests {
     use super::*;
 
     fn fix(x: f64) -> Fix {
-        Fix { zone: Some("Stanton".into()), pos: [x, 0.0, 0.0], system: None, view: None, out: false }
+        Fix { zone: Some("Stanton".into()), pos: [x, 0.0, 0.0], system: None, view: None, out: false, ship: None }
     }
 
     #[test]
@@ -190,7 +190,7 @@ mod tests {
     fn drops_another_zone() {
         let mut s = Session::new(0.0);
         s.push(0.0, &fix(0.0));
-        let other = Fix { zone: Some("Hurston".into()), pos: [5.0, 0.0, 0.0], system: None, view: None, out: false };
+        let other = Fix { zone: Some("Hurston".into()), pos: [5.0, 0.0, 0.0], system: None, view: None, out: false, ship: None };
         assert!(!s.push(0.1, &other));
     }
 
@@ -231,7 +231,7 @@ mod tests {
     fn file_is_what_the_whiteboard_reads() {
         let mut s = Session::new(1_800_000_000.0);
         s.push(1_800_000_000.0, &fix(0.0));
-        s.push(1_800_000_000.1234, &Fix { zone: Some("Stanton".into()), pos: [3.0, 40.0, 5.0], system: None, view: Some([0.0, 0.0, 0.0]), out: false });
+        s.push(1_800_000_000.1234, &Fix { zone: Some("Stanton".into()), pos: [3.0, 40.0, 5.0], system: None, view: Some([0.0, 0.0, 0.0]), out: false, ship: None });
         let json = serde_json::to_value(s.timeline("Blue 1", "gladius", "blue")).unwrap();
         assert_eq!(json["format"], "bvpd-timeline");
         assert_eq!(json["clock"], "utc");
@@ -247,7 +247,7 @@ mod tests {
         let view = Some([0.0, 0.0, 0.0]);
         let mut open = Session::new(0.0);
         for i in 0..3 {
-            open.push(i as f64, &Fix { zone: Some(SYSTEM_ZONE.into()), pos: [0.0, 50.0 * i as f64, 0.0], system: None, view, out: false });
+            open.push(i as f64, &Fix { zone: Some(SYSTEM_ZONE.into()), pos: [0.0, 50.0 * i as f64, 0.0], system: None, view, out: false, ship: None });
         }
         let json = serde_json::to_value(open.timeline("Blue 1", "gladius", "blue")).unwrap();
         assert_eq!(json["ships"][0]["samples"][2]["q"], serde_json::json!([0.0, 0.0, 0.0, 1.0]));
@@ -259,7 +259,7 @@ mod tests {
             let system = Some([7.0e9 - pos[1], 3.0e9 + pos[0], 0.0]);
             // The middle sample is a misread.
             let view = if i == 50 { Some([80.0, 0.0, 170.0]) } else { view };
-            moon.push(t, &Fix { zone: Some("OOC_Stanton_2a_Cellin".into()), pos, system, view, out: false });
+            moon.push(t, &Fix { zone: Some("OOC_Stanton_2a_Cellin".into()), pos, system, view, out: false, ship: None });
         }
         let json = serde_json::to_value(moon.timeline("Blue 1", "gladius", "blue")).unwrap();
         let q: Vec<f64> = serde_json::from_value(json["ships"][0]["samples"][10]["q"].clone()).unwrap();

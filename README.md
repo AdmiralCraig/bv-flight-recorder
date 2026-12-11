@@ -25,12 +25,15 @@ writes a file.
 ## Using it
 
 1. Download `bv-recorder.exe` from the [latest release](https://github.com/AdmiralCraig/bv-flight-recorder/releases/latest) and put it in a folder of its own.
-2. Run it. Type your pilot name, pick your ship and your team.
+2. Run it. Type your pilot name and pick your team. The ship is read from the game when a recording starts. Pick it by hand only if the recorder gets it wrong.
 3. In the game, open the console and type `r_DisplayInfo 3`.
 4. Press Start recording, or Ctrl+F9. Press it again to stop. A voice says which.
 5. The file is in `recordings`, beside the program. Drop it into Pilot Development.
 
 If your ship is destroyed the recording ends and saves itself.
+
+A voice warns you five seconds into a recording that is reading no position, which nearly always
+means `r_DisplayInfo 3` is not on. Another says so when a recording or a test frame was not saved.
 
 "Save a test frame" (Ctrl+F10) saves one picture of the game window to `frames`, exactly as the
 recorder sees it. That is the only time a picture is kept.
@@ -40,7 +43,7 @@ The program is not signed yet, so Windows will warn about an unknown publisher t
 ## What a recording holds
 
 Position ten times a second, the direction the nose points and the roll, the moment the ship is
-lost, and your pilot name, ship and team as you typed them. The file is plain JSON, described in
+lost, your pilot name and team as you typed them, and your ship. The file is plain JSON, described in
 [docs/timeline-format.md](docs/timeline-format.md).
 
 ## Known limits
@@ -52,6 +55,7 @@ lost, and your pilot name, ship and team as you typed them. The file is plain JS
 - The view angles are whole degrees, and they are the camera's: look around in the cockpit and the replay's nose follows.
 - A ship counts as lost when the read-out stops showing it for a second. A destroyed ship looks like that, and so does a pilot getting out of the seat.
 - One life per recording. Start a new one after respawning.
+- The ship is only recognised when it is one Pilot Development can draw. Any other ship keeps the one picked in the list.
 
 ## Checking a release
 

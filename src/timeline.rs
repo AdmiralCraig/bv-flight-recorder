@@ -75,3 +75,66 @@ pub const HULLS: &[(&str, &str)] = &[
     ("polaris", "Polaris"),
     ("idris", "Idris"),
 ];
+
+/// What each hull is called inside the game's own name for the ship, such as `ANVL_Arrow_200000004073`.
+const HULL_WORDS: &[(&str, &str)] = &[
+    ("gladius", "gladius"),
+    ("arrow", "arrow"),
+    ("hornet", "hornet"),
+    ("buccaneer", "buccaneer"),
+    ("wolf", "wolf"),
+    ("meteor", "meteor"),
+    ("m80", "m80"),
+    ("mantis", "mantis"),
+    ("perseus", "perseus"),
+    ("polaris", "polaris"),
+    ("idris", "idris"),
+];
+
+/// The hull a ship's name in the read-out stands for, if it is one the whiteboard can draw.
+///
+/// The name comes from a picture, so a letter may be missing (`?`). One missing letter in the
+/// hull's word is allowed, as long as only one hull fits.
+pub fn hull_of(ship: &str) -> Option<&'static str> {
+    let name: Vec<char> = ship.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '?').collect();
+    let fits = |word: &str| {
+        let word: Vec<char> = word.chars().collect();
+        name.windows(word.len()).any(|w| {
+            let unread = w.iter().filter(|c| **c == '?').count();
+            unread <= 1 && w.iter().zip(&word).all(|(a, b)| a == b || *a == '?')
+        })
+    };
+    let mut found = HULL_WORDS.iter().filter(|h| fits(h.1)).map(|h| h.0);
+    let hull = found.next()?;
+    found.next().is_none().then_some(hull)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_hull_has_a_word() {
+        for (id, _) in HULLS {
+            assert!(HULL_WORDS.iter().any(|h| h.0 == *id), "{id}");
+        }
+    }
+
+    #[test]
+    fn hulls_from_ship_names() {
+        assert_eq!(hull_of("ANVL Arrow 200000004073"), Some("arrow"));
+        assert_eq!(hull_of("AEGS_Gladius_Valiant_9772"), Some("gladius"));
+        assert_eq!(hull_of("ANVL Hornet F7A Mk2 200000442745"), Some("hornet"));
+        assert_eq!(hull_of("KRIG L22 AlphaWolf 1"), Some("wolf"));
+        assert_eq!(hull_of("AEGS Idris P 5"), Some("idris"));
+        // Letters the reader could not make out.
+        assert_eq!(hull_of("??VL Arrow 200000004073"), Some("arrow"));
+        assert_eq!(hull_of("RSI ?eteor 977248627190"), Some("meteor"));
+        assert_eq!(hull_of("DRA? ?uccaneer 12"), Some("buccaneer"));
+        assert_eq!(hull_of("?RIG L21 ?olf 3"), Some("wolf"));
+        // Too little read, or a ship the whiteboard does not have.
+        assert_eq!(hull_of("RSI ??teor 1"), None);
+        assert_eq!(hull_of("AEGS Sabre 200000000001"), None);
+        assert_eq!(hull_of(""), None);
+    }
+}

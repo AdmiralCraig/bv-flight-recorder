@@ -61,6 +61,25 @@ fn reads_every_screenshot() {
     }
 }
 
+/// A custom match on Jericho, a map with no planet: the position is the star system's, and the ship is named.
+#[test]
+fn reads_a_map_with_no_planet() {
+    let rgba = frame(&shot(6), 2560, 1440);
+    let mut reader = Readout::new();
+    let frame = Frame { rgba: &rgba, width: 2560, height: 1440 };
+    let lines = reader.lines(&frame);
+    assert!(lines.iter().any(|l| l == "No Current Planet"), "{lines:?}");
+    let fix = reader.read(&frame).unwrap();
+    assert!(!fix.out);
+    assert_eq!(fix.zone.as_deref(), Some("SolarSystem"));
+    for (got, want) in fix.pos.iter().zip([20243750992.9, 33468394258.7, -17085352.5]) {
+        assert!((got - want).abs() < 1e-3);
+    }
+    assert_eq!(fix.view, Some([-53.0, -8.0, -12.0]));
+    assert_eq!(fix.ship.as_deref(), Some("ANVL Arrow 200000004073"));
+    assert_eq!(bv_recorder::timeline::hull_of(fix.ship.as_deref().unwrap()), Some("arrow"));
+}
+
 /// The star system line and the root line under it always show the same place.
 #[test]
 fn lines_agree_with_each_other() {

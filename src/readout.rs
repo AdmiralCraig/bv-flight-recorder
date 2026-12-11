@@ -224,11 +224,17 @@ pub fn fix_from(lines: &[String]) -> Option<Fix> {
     let mut inner: Vec<Option<(String, [f64; 3])>> = Vec::new();
     let mut system: Option<[f64; 3]> = None;
     let (mut planet, mut camera, mut view) = (None, None, None);
+    // The first zone line as it read, clean or not: the name of the ship, when the pilot is in one.
+    let mut first: Option<String> = None;
     // Any sign of the lines that only show near a planet or moon, readable or not.
     let mut near_body = false;
     // The line that places the view near a body. It goes when the view leaves the ship.
     let mut camera_line = false;
     for line in lines {
+        // A map with no planet or moon at all says so, in a line that is not a sign of one.
+        if line.contains("o Current Planet") {
+            continue;
+        }
         near_body |= line.contains("CamPos") || line.contains("Planet") || line.contains("Radius:");
         if let (Some(at), Some(end)) = (line.find("CamDir:"), line.find("FOV")) {
             // Pitch, roll and yaw in whole degrees. Roll is the one that stops at 90: past it the game
@@ -246,6 +252,9 @@ pub fn fix_from(lines: &[String]) -> Option<Fix> {
             if name.starts_with("SolarSystem") {
                 system = read.map(|r| r.1);
             } else if !name.starts_with("Root") && system.is_none() {
+                if inner.is_empty() {
+                    first = name.split("Pos:").next().map(|n| n.trim().to_string());
+                }
                 inner.push(read);
             }
         }
@@ -253,19 +262,20 @@ pub fn fix_from(lines: &[String]) -> Option<Fix> {
     // With the ship gone its line goes too, and what is left is where the view drifts.
     if near_body && inner.len() == 1 && !camera_line {
         let (zone, pos) = inner.pop()??;
-        return Some(Fix { zone: Some(zone), pos, system, view, out: true });
+        return Some(Fix { zone: Some(zone), pos, system, view, out: true, ship: None });
     }
     if !near_body && inner.is_empty() && planet.is_none() && lines.iter().any(|l| l.contains("CamDir:")) {
-        return system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: true });
+        return system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: true, ship: None });
     }
     // The first zone is the ship the pilot sits in. The next one out is the space it flies through.
+    let ship = first;
     match (inner.into_iter().nth(1), camera, planet) {
-        (Some(Some((zone, pos))), _, _) => Some(Fix { zone: Some(zone), pos, system, view, out: false }),
+        (Some(Some((zone, pos))), _, _) => Some(Fix { zone: Some(zone), pos, system, view, out: false, ship }),
         // The body's line did not read (something drawn over it), but the camera's place in the same space did.
-        (_, Some(pos), Some(zone)) => Some(Fix { zone: Some(zone), pos, system, view, out: false }),
+        (_, Some(pos), Some(zone)) => Some(Fix { zone: Some(zone), pos, system, view, out: false, ship }),
         // The star system's space is only right in open space. Near a body it would show the body's own
         // motion, so a frame where the body's lines are there but unreadable gives nothing.
-        (None, None, None) if !near_body => system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: false }),
+        (None, None, None) if !near_body => system.map(|pos| Fix { zone: Some(SYSTEM_ZONE.into()), pos, system, view, out: false, ship }),
         _ => None,
     }
 }
@@ -366,6 +376,36 @@ mod tests {
         let fix = fix_from(&lines(&[SHIP, SYSTEM, ROOT])).unwrap();
         assert_eq!(fix.zone.as_deref(), Some("SolarSystem"));
         assert_eq!(fix.pos[2], 5776174.3);
+    }
+
+    /// A custom match on a map with no planet (Jericho), as the read-out showed it.
+    #[test]
+    fn a_map_with_no_planet() {
+        let jericho = [
+            "CamDir: -53  -8  -12 FOV: 68 Focal: 3.00 FStop: 64.0",
+            "Zone: ANVL Arrow 200000004073 Pos: -0.00m 5.50m 0.54m",
+            "Zone: SolarSystem 200000000581 Pos: 20243750.9929km 33468394.2587km -17085.3525km",
+            "Zone: Root Pos: 20243750.9929km 33468394.2587km -17085.3525km",
+            "No Current Planet",
+        ];
+        let fix = fix_from(&lines(&jericho)).unwrap();
+        assert!(!fix.out);
+        assert_eq!(fix.zone.as_deref(), Some("SolarSystem"));
+        assert!((fix.pos[0] - 20243750992.9).abs() < 1e-3);
+        assert_eq!(fix.view, Some([-53.0, -8.0, -12.0]));
+        assert_eq!(fix.ship.as_deref(), Some("ANVL Arrow 200000004073"));
+        // The same with letters the reader could not make out.
+        let rough = [jericho[0], "Zone: ??VL Arrow 200000004073 Pos: -0.00m 5.50m 0.54m", jericho[2], jericho[3], "Ho Current Planet"];
+        let fix = fix_from(&lines(&rough)).unwrap();
+        assert!(!fix.out && (fix.pos[0] - 20243750992.9).abs() < 1e-3);
+        // With the ship gone, what is left is the view.
+        assert!(fix_from(&lines(&[jericho[0], jericho[2], jericho[3], jericho[4]])).unwrap().out);
+    }
+
+    #[test]
+    fn names_the_ship() {
+        let fix = fix_from(&lines(&[SHIP, "Zone: OOC Stanton 2 Crusader Pos: 6147.5089km -507.6713km 5776.1743km", SYSTEM, ROOT])).unwrap();
+        assert_eq!(fix.ship.as_deref(), Some("RSI Meteor 977248627190"));
     }
 
     #[test]
