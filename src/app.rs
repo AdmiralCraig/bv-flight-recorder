@@ -1,4 +1,4 @@
-//! The Windows program: watch the game window, record on a key press, show a small status window.
+//! The Windows program: watch the game window, record while asked to, show a small status window.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -12,8 +12,6 @@ use bv_recorder::session::{Session, file_name, stamp};
 use bv_recorder::timeline::{HULLS, hull_of};
 use bv_recorder::update::{LATEST, RELEASES, newer};
 use eframe::egui;
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use serde::{Deserialize, Serialize};
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::encoder::ImageFormat;
@@ -30,8 +28,6 @@ const GAME_TITLE: &str = "Star Citizen";
 const GAME_CLASS: &str = "CryENGINE";
 /// How often the picture is looked at while recording.
 const SAMPLE_EVERY: Duration = Duration::from_millis(100);
-const RECORD_KEY: &str = "Ctrl+F9";
-const FRAME_KEY: &str = "Ctrl+F10";
 /// A capture that was giving pictures and then gives none for this long is started again.
 const STALL: Duration = Duration::from_secs(5);
 /// How long a recording may run without a position before the pilot is told.
@@ -273,7 +269,7 @@ impl GraphicsCaptureApiHandler for Watcher {
                 session.push(at, fix);
             }
         }
-        // A pilot whose ship is gone has other things on their mind than the stop key.
+        // A pilot whose ship is gone has other things on their mind than the stop button.
         if s.session.as_ref().is_some_and(|x| x.over(at)) {
             switch(&mut s, true);
             s.note = format!("Ship lost, so the recording ended itself. {}", s.note);
@@ -475,9 +471,6 @@ struct App {
     hub: Hub,
     saved: Prefs,
     lockup: egui::TextureHandle,
-    // Dropping the manager releases the keys, so it lives as long as the window.
-    _keys: Option<GlobalHotKeyManager>,
-    keys_ok: bool,
 }
 
 impl eframe::App for App {
@@ -549,20 +542,11 @@ impl eframe::App for App {
                 Some(session) => format!("Stop recording ({} fixes)", session.len()),
                 None => "Start recording".into(),
             };
-            ui.horizontal(|ui| {
-                // Red while a recording is running.
-                let fill = if s.session.is_some() { VEIL } else { FIELD };
-                do_toggle = ui.add(egui::Button::new(button).fill(fill)).clicked();
-                ui.weak(RECORD_KEY);
-            });
-            ui.horizontal(|ui| {
-                do_frame = ui.add_enabled(s.game, egui::Button::new("Save a test frame")).clicked();
-                ui.weak(FRAME_KEY);
-            });
+            // Red while a recording is running.
+            let fill = if s.session.is_some() { VEIL } else { FIELD };
+            do_toggle = ui.add(egui::Button::new(button).fill(fill)).clicked();
+            do_frame = ui.add_enabled(s.game, egui::Button::new("Save a test frame")).clicked();
             do_open = ui.button("Open the recorder folder").clicked();
-            if !self.keys_ok {
-                ui.weak("The shortcut keys are taken by another program. Use the buttons.");
-            }
             ui.add_space(6.0);
             ui.label(&s.note);
             ui.add_space(6.0);
@@ -635,7 +619,7 @@ pub fn run() -> eframe::Result {
         frames: 0,
         source: String::new(),
         trouble: String::new(),
-        note: format!("{RECORD_KEY} starts and stops a recording, in the game or here."),
+        note: "Start recording begins a recording. Press it again to stop.".into(),
         home,
         update: None,
     }));
@@ -655,32 +639,7 @@ pub fn run() -> eframe::Result {
         Box::new(move |cc| {
             theme(&cc.egui_ctx);
             let lockup = cc.egui_ctx.load_texture("lockup", egui::ColorImage::from_rgba_unmultiplied(LOCKUP.1, LOCKUP.0), egui::TextureOptions::LINEAR);
-            // The keys are registered with Windows, which hands them to the thread that runs the window. The
-            // build that asked Windows for the state of the keyboard instead was blocked as a trojan.
-            let record = HotKey::new(Some(Modifiers::CONTROL), Code::F9);
-            let frame = HotKey::new(Some(Modifiers::CONTROL), Code::F10);
-            let keys = GlobalHotKeyManager::new().ok();
-            let keys_ok = keys.as_ref().is_some_and(|m| m.register_all(&[record, frame]).is_ok());
-            let (key_hub, ctx) = (hub.clone(), cc.egui_ctx.clone());
-            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-                if e.state() != HotKeyState::Pressed {
-                    return;
-                }
-                if e.id() == record.id() {
-                    toggle(&key_hub);
-                } else if e.id() == frame.id() {
-                    let mut s = lock(&key_hub);
-                    if s.game {
-                        s.want_frame = true;
-                        beep(&[1100]);
-                    } else {
-                        s.note = "No frame saved: the game window was not found.".into();
-                        say(ERROR, &[330, 220]);
-                    }
-                }
-                ctx.request_repaint();
-            }));
-            Ok(Box::new(App { hub, saved: prefs, lockup, _keys: keys, keys_ok }))
+            Ok(Box::new(App { hub, saved: prefs, lockup }))
         }),
     )
 }

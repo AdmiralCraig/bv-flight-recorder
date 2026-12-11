@@ -44,6 +44,9 @@ pilot, and they are joined into one replay.
 When no sample in a ship carries `fire`, the replay works it out: the ship fires whenever a ship of the other
 team is within 800 m and within 6 degrees of its nose. Ships with no team neither fire nor draw fire.
 
+When no sample carries `boost`, the replay works that out too: the ship is boosting while it holds a speed
+above its SCM speed, or pushes harder than its thrusters give without boost.
+
 With no orientation at all, the nose follows the direction of travel. A ship needs at least two
 samples. A recording is cut off after 1,000 seconds.
 

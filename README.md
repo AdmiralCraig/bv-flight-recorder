@@ -16,10 +16,10 @@ those numbers out of the top right corner.
 | Watch the picture of the game window while the recorder is open, and read it only while recording | Read the game's files or network traffic |
 | Write recordings to the folder the program is in | Keep the pictures. Each one is read and thrown away |
 | Ask GitHub once, on start, what the latest release is called | Send anything about you, the game or your flights anywhere |
-| Listen for Ctrl+F9 and Ctrl+F10, registered with Windows | Watch any other key |
+| Start and stop when you press its button | Watch the keyboard at all |
 
 The whole source is here to check. `src/app.rs` holds everything that touches Windows: the window
-capture, the two keys, the sound and the update check. The rest reads numbers out of a picture and
+capture, the sound and the update check. The rest reads numbers out of a picture and
 writes a file.
 
 ## Using it
@@ -27,7 +27,7 @@ writes a file.
 1. Download `bv-recorder.exe` from the [latest release](https://github.com/AdmiralCraig/bv-flight-recorder/releases/latest) and put it in a folder of its own.
 2. Run it. Type your pilot name and pick your team. The ship is read from the game when a recording starts. Pick it by hand only if the recorder gets it wrong.
 3. In the game, open the console and type `r_DisplayInfo 3`.
-4. Press Start recording, or Ctrl+F9. Press it again to stop. A voice says which.
+4. Press Start recording. Press it again to stop. A voice says which.
 5. The file is in `recordings`, beside the program. Drop it into Pilot Development.
 
 If your ship is destroyed the recording ends and saves itself.
@@ -35,7 +35,7 @@ If your ship is destroyed the recording ends and saves itself.
 A voice warns you five seconds into a recording that is reading no position, which nearly always
 means `r_DisplayInfo 3` is not on. Another says so when a recording or a test frame was not saved.
 
-"Save a test frame" (Ctrl+F10) saves one picture of the game window to `frames`, exactly as the
+"Save a test frame" saves one picture of the game window to `frames`, exactly as the
 recorder sees it. That is the only time a picture is kept.
 
 The program is not signed yet, so Windows will warn about an unknown publisher the first time.
@@ -49,7 +49,7 @@ lost, your pilot name and team as you typed them, and your ship. The file is pla
 ## Known limits
 
 - Only 2560 by 1440 has been tested. Other resolutions may draw the text at another size and read nothing.
-- The shortcut keys often do not arrive while the game has the keyboard. The buttons always work.
+- There are no shortcut keys. The game kept them from arriving, so recording is started and stopped from the recorder window.
 - Text over a very bright background (a sunrise, a star) cannot be told from the background. Those moments are skipped, never guessed.
 - A recording stays in the space it started in. Flying from a moon out to open space ends the useful part.
 - The view angles are whole degrees, and they are the camera's: look around in the cockpit and the replay's nose follows.

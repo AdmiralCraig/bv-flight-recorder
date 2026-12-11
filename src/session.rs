@@ -1,4 +1,4 @@
-//! One recording, from the start key to the stop key.
+//! One recording, from start to stop.
 
 use crate::reader::{Fix, apart, attitude, to_board};
 use crate::readout::SYSTEM_ZONE;
