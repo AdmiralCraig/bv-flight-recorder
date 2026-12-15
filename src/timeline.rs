@@ -80,8 +80,8 @@ pub const HULLS: &[(&str, &str)] = &[
     ("idris", "Idris"),
 ];
 
-/// Guns the whiteboard knows the bolt speed of, as `(id, label)`.
-pub const GUNS: &[(&str, &str)] = &[("panther", "CF-337 Panther"), ("ndb", "NDB-30"), ("m5a", "M5A Cannon")];
+/// Guns the whiteboard knows the bolt speed of, by family, as `(id, label)`.
+pub const GUNS: &[(&str, &str)] = &[("panther", "CF Repeaters"), ("ndb", "NDBs"), ("m5a", "M Cannons")];
 
 /// What each hull is called inside the game's own name for the ship, such as `ANVL_Arrow_200000004073`.
 const HULL_WORDS: &[(&str, &str)] = &[

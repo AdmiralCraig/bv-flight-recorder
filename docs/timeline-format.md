@@ -34,7 +34,7 @@ pilot, and they are joined into one replay.
 | `origin` | Optional. Subtracted from every position. Without it the scene is centred on where the ships start. |
 | `hull` | Optional. One of `gladius`, `buccaneer`, `arrow`, `hornet`, `wolf`, `m80`, `meteor`, `mantis`, `perseus`, `polaris`, `idris`. |
 | `team` | Optional. `blue` or `red`. Sets the colour when `color` is absent, and decides who shoots at whom (below). The team can also be set on each ship after import. |
-| `gun` | Optional. The guns the ship carries: `panther` (CF-337 Panther), `ndb` (NDB-30) or `m5a` (M5A Cannon). Without it the ship fires Panthers. It can also be changed on each ship after import. |
+| `gun` | Optional. The guns the ship carries: `panther` (CF repeaters), `ndb` (NDBs) or `m5a` (M cannons). Without it the ship fires CF repeaters. It can also be changed on each ship after import. |
 | `color` | Optional. Six digit hex colour. |
 | `lost` | Optional. The time, on the same clock as `t`, when the ship was destroyed. The replay ends the ship there with an explosion. |
 | `t` | Seconds. Any spacing; samples are sorted, smoothed and resampled to 20 a second. |
@@ -46,7 +46,7 @@ pilot, and they are joined into one replay.
 When no sample in a ship carries `fire`, the replay works it out. For each ship of the other team within 800 m
 it finds the lead pip: the point a bolt from the ship's guns must be sent to so that it meets that ship, taking
 the bolt's speed and both ships' velocities as they are at that moment. The ship fires while its nose is within
-4 degrees of that pip, and its bolts fly at the pip. Ships with no team neither fire nor draw fire.
+3 degrees of that pip, and its bolts fly at the pip. Ships with no team neither fire nor draw fire.
 
 When no sample carries `boost`, the replay works that out too: the ship is boosting while it holds a speed
 above its SCM speed, or pushes harder than its thrusters give without boost.

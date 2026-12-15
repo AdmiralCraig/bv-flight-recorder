@@ -510,7 +510,7 @@ impl eframe::App for App {
                 ui.weak("Set from the game when a recording starts.");
                 ui.end_row();
                 ui.label("Guns");
-                let label = GUNS.iter().find(|g| g.0 == s.prefs.gun).map_or("CF-337 Panther", |g| g.1);
+                let label = GUNS.iter().find(|g| g.0 == s.prefs.gun).map_or("CF Repeaters", |g| g.1);
                 egui::ComboBox::from_id_salt("gun").selected_text(label).show_ui(ui, |ui| {
                     for (id, name) in GUNS {
                         ui.selectable_value(&mut s.prefs.gun, id.to_string(), *name);
