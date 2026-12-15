@@ -48,7 +48,8 @@ lost, your pilot name and team as you typed them, and your ship. The file is pla
 
 ## Known limits
 
-- Only 2560 by 1440 has been tested. Other resolutions may draw the text at another size and read nothing.
+- Built on screenshots 1440 pixels high. The game sizes the text by the height of its window, so higher windows (4K, 5120 by 2160) are brought down to that size first. That has been checked on enlarged copies of the 1440 screenshots, not yet on a full-size picture from such a screen. Width makes no difference, so ultrawide screens read like any other.
+- Windows lower than 1440 pixels, 1080p among them, read nothing. The text there is too small to tell one digit from another.
 - There are no shortcut keys. The game kept them from arriving, so recording is started and stopped from the recorder window.
 - Text over a very bright background (a sunrise, a star) cannot be told from the background. Those moments are skipped, never guessed.
 - A recording stays in the space it started in. Flying from a moon out to open space ends the useful part.

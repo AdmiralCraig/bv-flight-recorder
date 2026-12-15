@@ -4,7 +4,9 @@
 //! window. Every character sits in its own cell, so reading it is a matter of finding the rows
 //! and comparing each cell with the known character shapes in [`crate::glyphs`].
 //!
-//! Built from, and only checked against, screenshots at 2560 by 1440.
+//! The character shapes were taken from screenshots at 2560 by 1440. The game sizes the text by the
+//! height of its window, so the corner of a higher window is first brought down to the size it
+//! would have at 1440 high.
 
 use crate::glyphs::{GLYPHS, ROWS};
 use crate::reader::{Fix, Frame, Reader};
@@ -15,7 +17,17 @@ const ADVANCE: f32 = 7.5;
 const CELL_W: i32 = 8;
 /// The text is pure white with soft edges. A pixel this bright on every channel is text.
 const INK: u8 = 232;
-/// The corner of the window that is searched.
+/// Resizing the picture softens the text, so in a resized corner each character is tried at these levels.
+const SOFT_INKS: [u8; 4] = [208, 176, 144, 112];
+/// How hard a resized corner is sharpened.
+const SHARPEN: f32 = 2.0;
+/// Height of the window the character shapes were taken from.
+const BASE_H: f32 = 1440.0;
+/// Frames in a row that may read next to nothing before the text is looked for afresh.
+const FORGET: u32 = 20;
+/// Clean letters and digits, over all rows, that show the text has been found.
+const ENOUGH: i32 = 30;
+/// The corner of the window that is searched, in pixels at 1440 high.
 const REGION_W: usize = 720;
 const REGION_H: usize = 440;
 /// Most pixels a cell may differ from a shape and still be read as that character.
@@ -23,35 +35,81 @@ const MAX_MISS: u32 = 10;
 /// Characters at the right-hand end of a line used to decide whether a text row starts at a given height.
 const PROBE: i32 = 14;
 
-/// The corner of one frame, reduced to text or not text.
-struct Mask {
-    w: i32,
-    h: i32,
-    ink: Vec<bool>,
+/// The corner of one frame at the size it would have at 1440 high, each pixel as bright as its dimmest channel.
+struct Corner {
+    w: usize,
+    h: usize,
+    light: Vec<u8>,
+    /// The levels of brightness at which a pixel may count as text, highest first.
+    inks: &'static [u8],
 }
 
-impl Mask {
-    fn of(frame: &Frame) -> Option<Mask> {
+impl Corner {
+    /// `scale` is how many pixels of the frame make one pixel at 1440 high.
+    fn of(frame: &Frame, scale: f32) -> Option<Corner> {
         let (fw, fh) = (frame.width as usize, frame.height as usize);
         if fw < 64 || fh < 64 || frame.rgba.len() < fw * fh * 4 {
             return None;
         }
-        let (w, h) = (fw.min(REGION_W), fh.min(REGION_H));
-        let mut ink = Vec::with_capacity(w * h);
-        for y in 0..h {
-            let row = &frame.rgba[(y * fw + (fw - w)) * 4..(y * fw + fw) * 4];
-            ink.extend(row.chunks_exact(4).map(|p| p[0] >= INK && p[1] >= INK && p[2] >= INK));
+        let w = REGION_W.min((fw as f32 / scale) as usize);
+        let h = REGION_H.min((fh as f32 / scale) as usize);
+        let dimmest = |x: usize, y: usize| {
+            let p = &frame.rgba[(y * fw + x) * 4..];
+            p[0].min(p[1]).min(p[2])
+        };
+        let mut light = Vec::with_capacity(w * h);
+        if scale == 1.0 {
+            for y in 0..h {
+                light.extend((fw - w..fw).map(|x| dimmest(x, y)));
+            }
+            return Some(Corner { w, h, light, inks: &[INK] });
         }
-        Some(Mask { w: w as i32, h: h as i32, ink })
+        // Each pixel is the average of the patch of the frame it covers. A patch is never narrower
+        // than one pixel, so an enlarged picture is blended between neighbours, not copied in blocks.
+        let half = scale.max(1.0) / 2.0;
+        let taps = |centre: f32, limit: usize| -> Vec<(usize, f32)> {
+            let (from, to) = ((centre - half).max(0.0), (centre + half).min(limit as f32));
+            (from as usize..limit.min(to.ceil() as usize))
+                .map(|i| (i, (to.min(i as f32 + 1.0) - from.max(i as f32)).max(0.0)))
+                .filter(|t| t.1 > 0.0)
+                .collect()
+        };
+        // Measured from the right edge, where the text is pinned.
+        let cols: Vec<_> = (0..w).map(|x| taps(fw as f32 - (w - x) as f32 * scale + scale / 2.0, fw)).collect();
+        for y in 0..h {
+            let rows = taps(y as f32 * scale + scale / 2.0, fh);
+            for col in &cols {
+                let (mut sum, mut weight) = (0.0, 0.0);
+                for &(sy, wy) in &rows {
+                    for &(sx, wx) in col {
+                        sum += dimmest(sx, sy) as f32 * wy * wx;
+                        weight += wy * wx;
+                    }
+                }
+                light.push(if weight > 0.0 { (sum / weight + 0.5) as u8 } else { 0 });
+            }
+        }
+        // Resizing blurs thin strokes into their surroundings. Push each pixel away from the average of its neighbours.
+        let soft = light.clone();
+        let at = |x: i32, y: i32| soft[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize] as f32;
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let around = (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4.0;
+                light[y as usize * w + x as usize] = (at(x, y) + SHARPEN * (at(x, y) - around)).clamp(0.0, 255.0) as u8;
+            }
+        }
+        Some(Corner { w, h, light, inks: &SOFT_INKS })
     }
 
-    /// The cell `k` characters from the right-hand end of the row whose capitals start at `top`.
-    fn cell(&self, right: f32, top: i32, k: i32) -> u128 {
+    /// The cell `k` characters from the right-hand end of the row whose capitals start at `top`,
+    /// with pixels at least as bright as `ink` counted as text.
+    fn cell(&self, right: f32, top: i32, k: i32, ink: u8) -> u128 {
         let x0 = (right - ADVANCE * (k + 1) as f32 + 0.5).floor() as i32;
+        let (w, h) = (self.w as i32, self.h as i32);
         let mut bits = 0u128;
         for y in top - 2..top - 2 + ROWS as i32 {
             for x in x0..x0 + CELL_W {
-                let on = x >= 0 && x < self.w && y >= 0 && y < self.h && self.ink[(y * self.w + x) as usize];
+                let on = x >= 0 && x < w && y >= 0 && y < h && self.light[(y * w + x) as usize] >= ink;
                 bits = bits << 1 | on as u128;
             }
         }
@@ -71,8 +129,42 @@ fn blank(cell: u128) -> bool {
 pub struct Readout {
     /// Every known shape, also moved one pixel left and right: the text does not land on whole pixels.
     shapes: Vec<(char, u128)>,
-    /// Distance from the right edge of the frame to the right edge of the text, once found.
-    inset: Option<f32>,
+    /// How the text was last found, so the next frame need not search again.
+    found: Option<Setup>,
+    /// The size of the last frame. Another size means another window, and the search starts over.
+    size: (u32, u32),
+    /// Frames in a row that read next to nothing since the text was found.
+    misses: u32,
+    /// While searching: which of the ways of looking comes next, and the best of this round so far.
+    trial: usize,
+    best: Option<(i32, Setup)>,
+}
+
+/// One way of looking for the text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Setup {
+    /// Pixels of the frame to one pixel at 1440 high.
+    scale: f32,
+    /// Distance from the right edge of the corner to the right edge of the text.
+    inset: f32,
+}
+
+/// Every way of looking for the text in a frame of this size, likeliest first. One is tried a frame,
+/// so that searching costs no more beside the game than reading does.
+fn ways(frame: &Frame) -> Vec<(f32, Vec<f32>)> {
+    let insets: Vec<f32> = (4..=20).map(|i| i as f32 * 0.5).collect();
+    // The game sizes the text by the window's height. Text at its 1440 size is kept as a second
+    // guess, in case some window mode does otherwise.
+    let by_height = frame.height as f32 / BASE_H;
+    let mut out = Vec::new();
+    // Lower windows are left alone: their characters have too few pixels to tell apart, and enlarging
+    // them reads wrong digits, which is worse than reading none.
+    if by_height >= 1.01 {
+        // A resized corner is slower to read, so its distances are spread over several frames.
+        out.extend(insets.chunks(3).map(|c| (by_height, c.to_vec())));
+    }
+    out.push((1.0, insets));
+    out
 }
 
 impl Default for Readout {
@@ -98,14 +190,11 @@ impl Readout {
                 shapes.push((*ch, bits));
             }
         }
-        Readout { shapes, inset: None }
+        Readout { shapes, found: None, size: (0, 0), misses: 0, trial: 0, best: None }
     }
 
     /// The character in a cell and how many pixels it differs by. Unreadable cells come back as `?`.
     fn classify(&self, cell: u128) -> (char, u32) {
-        if blank(cell) {
-            return (' ', 0);
-        }
         let (mut best, mut miss) = ('?', u32::MAX);
         for &(ch, shape) in &self.shapes {
             let d = (cell ^ shape).count_ones();
@@ -116,40 +205,67 @@ impl Readout {
         if miss > MAX_MISS { ('?', miss) } else { (best, miss) }
     }
 
-    /// Heights at which a row of text starts, best fit first within each row, top to bottom.
-    fn rows(&self, mask: &Mask, right: f32) -> Vec<(i32, i32)> {
+    /// The character `k` places from the right-hand end of a row. A resized corner has no one level
+    /// of brightness that suits every stroke, so each character is read at the level that fits it best.
+    fn read(&self, corner: &Corner, right: f32, top: i32, k: i32) -> (char, u32) {
+        let lowest = *corner.inks.last().unwrap_or(&INK);
+        if blank(corner.cell(right, top, k, lowest)) {
+            return (' ', 0);
+        }
+        let mut best = ('?', u32::MAX);
+        for &ink in corner.inks {
+            let cell = corner.cell(right, top, k, ink);
+            if blank(cell) {
+                continue;
+            }
+            let got = self.classify(cell);
+            if got.1 < best.1 {
+                best = got;
+            }
+            if best.1 <= 3 {
+                break;
+            }
+        }
+        best
+    }
+
+    /// Heights at which a row of text starts, top to bottom, each with how many letters and digits read cleanly there.
+    fn rows(&self, mask: &Corner, right: f32) -> Vec<(i32, i32)> {
         let mut found: Vec<(i32, i32)> = Vec::new();
-        let (mut run_best, mut run_end): (Option<(i32, i32)>, i32) = (None, -10);
-        for top in 2..mask.h - ROWS as i32 + 2 {
+        // The best fit so far in the run of heights being looked at: its height, its score and its letters and digits.
+        let (mut run_best, mut run_end): (Option<(i32, i32, i32)>, i32) = (None, -10);
+        for top in 2..mask.h as i32 - ROWS as i32 + 2 {
             // Clean, well matched characters score for the row; unreadable ones count against it.
-            let mut score = 0;
+            // Letters and digits are counted apart: specks of anything pass for dots and dashes.
+            let (mut score, mut solid) = (0, 0);
             for k in 0..PROBE {
-                let (ch, miss) = self.classify(mask.cell(right, top, k));
+                let (ch, miss) = self.read(mask, right, top, k);
                 if ch == '?' {
                     score -= 1;
                 } else if ch != ' ' && miss <= 3 {
                     score += 1;
+                    solid += ch.is_ascii_alphanumeric() as i32;
                 }
             }
             if score >= 5 {
                 if top - run_end > 2 {
-                    found.extend(run_best.take());
+                    found.extend(run_best.take().map(|b| (b.0, b.2)));
                 }
                 if run_best.is_none_or(|b| score > b.1) {
-                    run_best = Some((top, score));
+                    run_best = Some((top, score, solid));
                 }
                 run_end = top;
             }
         }
-        found.extend(run_best);
+        found.extend(run_best.map(|b| (b.0, b.2)));
         found
     }
 
-    fn line(&self, mask: &Mask, right: f32, top: i32) -> String {
+    fn line(&self, mask: &Corner, right: f32, top: i32) -> String {
         let mut out = Vec::new();
         let mut gap = 0;
         for k in 0..(mask.w as f32 / ADVANCE) as i32 {
-            let (ch, _) = self.classify(mask.cell(right, top, k));
+            let (ch, _) = self.read(mask, right, top, k);
             gap = if ch == ' ' { gap + 1 } else { 0 };
             if gap > 3 {
                 break;
@@ -161,27 +277,46 @@ impl Readout {
 
     /// Every line of the read-out that could be found, top to bottom.
     pub fn lines(&mut self, frame: &Frame) -> Vec<String> {
-        let Some(mask) = Mask::of(frame) else { return Vec::new() };
-        let insets: Vec<f32> = match self.inset {
-            Some(i) => vec![i],
-            // Not found yet: try every plausible distance from the edge and keep the one that reads most.
-            None => (4..=20).map(|i| i as f32 * 0.5).collect(),
+        if (frame.width, frame.height) != self.size {
+            self.size = (frame.width, frame.height);
+            (self.found, self.misses, self.trial, self.best) = (None, 0, 0, None);
+        }
+        let ways = ways(frame);
+        let (scale, insets) = match self.found {
+            Some(s) => (s.scale, vec![s.inset]),
+            None => ways[self.trial % ways.len()].clone(),
         };
-        let mut best: (i32, f32, Vec<(i32, i32)>) = (0, 0.0, Vec::new());
+        let Some(corner) = Corner::of(frame, scale) else { return Vec::new() };
+        let mut best: (i32, f32, Vec<(i32, i32)>) = (0, insets[0], Vec::new());
         for inset in insets {
-            let rows = self.rows(&mask, mask.w as f32 - inset);
+            let rows = self.rows(&corner, corner.w as f32 - inset);
             let total: i32 = rows.iter().map(|r| r.1).sum();
             if total > best.0 {
                 best = (total, inset, rows);
             }
         }
-        // Forget the distance when nothing reads, so a resized window is searched afresh.
-        self.inset = (best.0 >= 30).then_some(best.1);
-        best.2.iter().map(|&(top, _)| self.line(&mask, mask.w as f32 - best.1, top)).collect()
+        let (total, inset, rows) = best;
+        if self.found.is_some() {
+            // A bright sky can hide the text for a while without it having moved.
+            self.misses = if total >= ENOUGH { 0 } else { self.misses + 1 };
+            if self.misses >= FORGET {
+                (self.found, self.misses) = (None, 0);
+            }
+        } else {
+            if total > self.best.map_or(0, |b| b.0) {
+                self.best = Some((total, Setup { scale, inset }));
+            }
+            self.trial += 1;
+            // After a full round, keep the way that read most.
+            if self.trial >= ways.len() {
+                self.found = self.best.filter(|b| b.0 >= ENOUGH).map(|b| b.1);
+                (self.trial, self.best) = (0, None);
+            }
+        }
+        rows.iter().map(|&(top, _)| self.line(&corner, corner.w as f32 - inset, top)).collect()
     }
 }
 
-/// `Zone: NAME Pos: 1.5km -2.25km 3km`, as (name, metres). `None` when any part did not read cleanly.
 fn zone_line(line: &str) -> Option<(String, [f64; 3])> {
     let rest = &line[line.find("Zone:")? + 5..];
     let (name, pos) = rest.split_once("Pos:")?;

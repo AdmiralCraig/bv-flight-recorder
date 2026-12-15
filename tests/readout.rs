@@ -114,3 +114,64 @@ fn other_frame_sizes_and_empty_frames() {
     let white = vec![255u8; 1280 * 720 * 4];
     assert!(Readout::new().read(&Frame { rgba: &white, width: 1280, height: 720 }).is_none());
 }
+
+/// A reference screenshot as the game would draw it in a window `scale` times as high: the same
+/// picture stretched or shrunk, as the game's own text is, blended between neighbouring pixels.
+fn resized(bits: &[u8], scale: f32) -> (Vec<u8>, usize, usize) {
+    let base = frame(bits, 2560, 1440);
+    let (width, height) = ((2560.0 * scale) as usize, (1440.0 * scale) as usize);
+    let mut rgba = vec![20u8; width * height * 4];
+    let at = |x: usize, y: usize| base[(y.min(1439) * 2560 + x.min(2559)) * 4] as f32;
+    // Only the corner holds anything.
+    for y in 0..((H as f32 * scale) as usize + 2).min(height) {
+        for x in width - ((W as f32 * scale) as usize + 2).min(width)..width {
+            let v = if scale > 1.0 {
+                let (fx, fy) = (((x as f32 + 0.5) / scale - 0.5).max(0.0), ((y as f32 + 0.5) / scale - 0.5).max(0.0));
+                let (x0, y0) = (fx as usize, fy as usize);
+                let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+                (at(x0, y0) * (1.0 - ax) + at(x0 + 1, y0) * ax) * (1.0 - ay) + (at(x0, y0 + 1) * (1.0 - ax) + at(x0 + 1, y0 + 1) * ax) * ay
+            } else {
+                // Shrinking: the average of the patch each pixel covers, sampled four by four.
+                let mut sum = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        sum += at(((x as f32 + (i as f32 + 0.5) / 4.0) / scale) as usize, ((y as f32 + (j as f32 + 0.5) / 4.0) / scale) as usize);
+                    }
+                }
+                sum / 16.0
+            };
+            rgba[(y * width + x) * 4..(y * width + x) * 4 + 3].fill(v as u8);
+        }
+    }
+    (rgba, width, height)
+}
+
+/// The game sizes the text by the height of its window. Windows higher than 1440 read the same.
+#[test]
+fn reads_higher_windows() {
+    for scale in [1.5, 2.0, 1.25] {
+        for n in [2, 6] {
+            let (rgba, width, height) = resized(&shot(n), scale);
+            let frame = Frame { rgba: &rgba, width: width as u32, height: height as u32 };
+            let want = Readout::new().read(&Frame { rgba: &self::frame(&shot(n), 2560, 1440), width: 2560, height: 1440 }).unwrap();
+            // The search is spread over a few frames, then every frame reads.
+            let mut reader = Readout::new();
+            let found = (0..8).filter_map(|_| reader.read(&frame)).last();
+            assert_eq!(found.as_ref(), Some(&want), "shot {n} at {scale}");
+            let start = std::time::Instant::now();
+            assert_eq!(reader.read(&frame).as_ref(), Some(&want), "shot {n} at {scale}, once found");
+            println!("{scale} times as high, found: {:?} a frame", start.elapsed());
+        }
+    }
+}
+
+/// Below 1440 the characters have too few pixels to tell apart, and a wrong position is worse than none.
+#[test]
+fn lower_windows_read_nothing() {
+    for n in [2, 6] {
+        let (rgba, width, height) = resized(&shot(n), 0.75);
+        let frame = Frame { rgba: &rgba, width: width as u32, height: height as u32 };
+        let mut reader = Readout::new();
+        assert!((0..8).all(|_| reader.read(&frame).is_none()), "shot {n}");
+    }
+}
