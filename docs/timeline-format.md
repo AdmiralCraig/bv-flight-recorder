@@ -1,7 +1,7 @@
 # Recorded flight format
 
 A recorded flight is a JSON file that Pilot Development replays as ships. Import one from
-Scenes and save codes, Import a recorded flight. Several files can be picked at once, one per
+the Import recording button in the top bar. Several files can be picked at once, one per
 pilot, and they are joined into one replay.
 
 ```json
