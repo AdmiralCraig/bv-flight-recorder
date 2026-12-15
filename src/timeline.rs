@@ -24,6 +24,10 @@ pub struct ShipTrack {
     pub hull: String,
     /// `blue` or `red`.
     pub team: String,
+    /// The guns the ship carries, one of [`GUNS`]. The replay needs the speed of their bolts to work out
+    /// where the pilot had to aim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gun: Option<String>,
     /// When the ship was lost (destroyed, or the pilot left it), on the samples' clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost: Option<f64>,
@@ -49,7 +53,7 @@ impl Timeline {
             version: 1,
             clock: Some("utc".into()),
             zone,
-            ships: vec![ShipTrack { name: name.into(), hull: hull.into(), team: team.into(), lost, samples }],
+            ships: vec![ShipTrack { name: name.into(), hull: hull.into(), team: team.into(), gun: None, lost, samples }],
         }
     }
 
@@ -75,6 +79,9 @@ pub const HULLS: &[(&str, &str)] = &[
     ("polaris", "Polaris"),
     ("idris", "Idris"),
 ];
+
+/// Guns the whiteboard knows the bolt speed of, as `(id, label)`.
+pub const GUNS: &[(&str, &str)] = &[("panther", "CF-337 Panther"), ("ndb", "NDB-30"), ("m5a", "M5A Cannon")];
 
 /// What each hull is called inside the game's own name for the ship, such as `ANVL_Arrow_200000004073`.
 const HULL_WORDS: &[(&str, &str)] = &[

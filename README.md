@@ -25,7 +25,7 @@ writes a file.
 ## Using it
 
 1. Download `bv-recorder.exe` from the [latest release](https://github.com/AdmiralCraig/bv-flight-recorder/releases/latest) and put it in a folder of its own.
-2. Run it. Type your pilot name and pick your team. The ship is read from the game when a recording starts. Pick it by hand only if the recorder gets it wrong.
+2. Run it. Type your pilot name, pick your team and pick the guns you fly with. The ship is read from the game when a recording starts. Pick it by hand only if the recorder gets it wrong.
 3. In the game, open the console and type `r_DisplayInfo 3`.
 4. Press Start recording. Press it again to stop. A voice says which.
 5. The file is in `recordings`, beside the program. Drop it into Pilot Development.

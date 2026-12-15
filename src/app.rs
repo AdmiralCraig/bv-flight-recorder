@@ -9,7 +9,7 @@ use std::{fs, thread};
 use bv_recorder::reader::{Frame, Reader};
 use bv_recorder::readout::Readout;
 use bv_recorder::session::{Session, file_name, stamp};
-use bv_recorder::timeline::{HULLS, hull_of};
+use bv_recorder::timeline::{GUNS, HULLS, hull_of};
 use bv_recorder::update::{LATEST, RELEASES, newer};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -40,10 +40,17 @@ struct Prefs {
     /// `blue` or `red`: which side this pilot flies for, so replays know who shoots at whom.
     #[serde(default = "blue")]
     team: String,
+    /// One of [`GUNS`]: what the ship fires, so replays know where the pilot had to aim.
+    #[serde(default = "panther")]
+    gun: String,
 }
 
 fn blue() -> String {
     "blue".into()
+}
+
+fn panther() -> String {
+    "panther".into()
 }
 
 struct Shared {
@@ -169,7 +176,10 @@ fn switch(s: &mut Shared, lost: bool) {
             let dir = s.home.join("recordings");
             let path = dir.join(file_name(&s.prefs.pilot, done.started));
             let name = if s.prefs.pilot.trim().is_empty() { "Pilot" } else { s.prefs.pilot.trim() };
-            let timeline = done.timeline(name, &s.prefs.hull, &s.prefs.team);
+            let mut timeline = done.timeline(name, &s.prefs.hull, &s.prefs.team);
+            for ship in &mut timeline.ships {
+                ship.gun = Some(s.prefs.gun.clone());
+            }
             let nose = if timeline.ships[0].samples.iter().any(|x| x.q.is_some()) {
                 "with nose direction"
             } else {
@@ -499,6 +509,14 @@ impl eframe::App for App {
                 ui.label("");
                 ui.weak("Set from the game when a recording starts.");
                 ui.end_row();
+                ui.label("Guns");
+                let label = GUNS.iter().find(|g| g.0 == s.prefs.gun).map_or("CF-337 Panther", |g| g.1);
+                egui::ComboBox::from_id_salt("gun").selected_text(label).show_ui(ui, |ui| {
+                    for (id, name) in GUNS {
+                        ui.selectable_value(&mut s.prefs.gun, id.to_string(), *name);
+                    }
+                });
+                ui.end_row();
                 ui.label("Team");
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut s.prefs.team, "blue".to_string(), "Blue");
@@ -609,7 +627,8 @@ pub fn run() -> eframe::Result {
         .ok()
         .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
         .filter(|p| HULLS.iter().any(|h| h.0 == p.hull))
-        .unwrap_or(Prefs { pilot: String::new(), hull: "gladius".into(), team: blue() });
+        .map(|p| if GUNS.iter().any(|g| g.0 == p.gun) { p } else { Prefs { gun: panther(), ..p } })
+        .unwrap_or(Prefs { pilot: String::new(), hull: "gladius".into(), team: blue(), gun: panther() });
     let hub: Hub = Arc::new(Mutex::new(Shared {
         prefs: prefs.clone(),
         session: None,
@@ -633,7 +652,7 @@ pub fn run() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 490.0])
+            .with_inner_size([400.0, 520.0])
             .with_resizable(false)
             .with_icon(egui::IconData { rgba: SYMBOL.0.to_vec(), width: SYMBOL.1, height: SYMBOL.1 }),
         ..Default::default()
