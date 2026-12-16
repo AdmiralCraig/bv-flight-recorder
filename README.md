@@ -48,7 +48,7 @@ lost, your pilot name and team as you typed them, and your ship. The file is pla
 
 ## Known limits
 
-- Built on screenshots 1440 pixels high. The game sizes the text by the height of its window, so higher windows (4K, 5120 by 2160) are brought down to that size first. That has been checked on enlarged copies of the 1440 screenshots, not yet on a full-size picture from such a screen. Width makes no difference, so ultrawide screens read like any other.
+- Windows 1440 and 2160 pixels high (1440p, 4K, 5120 by 2160) are the ones checked against real screenshots. The game sizes the text by the height of its window, and for a window higher than 1440 the recorder draws the characters itself at the size wanted, so other heights above 1440 should read too. Width makes no difference, so ultrawide screens read like any other.
 - Windows lower than 1440 pixels, 1080p among them, read nothing. The text there is too small to tell one digit from another.
 - There are no shortcut keys. The game kept them from arriving, so recording is started and stopped from the recorder window.
 - Text over a very bright background (a sunrise, a star) cannot be told from the background. Those moments are skipped, never guessed.

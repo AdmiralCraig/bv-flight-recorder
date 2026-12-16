@@ -71,7 +71,8 @@ pub const HULLS: &[(&str, &str)] = &[
     ("arrow", "Arrow"),
     ("hornet", "Hornet"),
     ("buccaneer", "Buccaneer"),
-    ("wolf", "Wolf"),
+    ("wolf", "L-21 Wolf"),
+    ("wolf22", "L-22 Alpha Wolf"),
     ("meteor", "Meteor"),
     ("m80", "M80"),
     ("mantis", "Mantis"),
@@ -90,6 +91,7 @@ const HULL_WORDS: &[(&str, &str)] = &[
     ("hornet", "hornet"),
     ("buccaneer", "buccaneer"),
     ("wolf", "wolf"),
+    ("wolf22", "alphawolf"),
     ("meteor", "meteor"),
     ("m80", "m80"),
     ("mantis", "mantis"),
@@ -111,9 +113,12 @@ pub fn hull_of(ship: &str) -> Option<&'static str> {
             unread <= 1 && w.iter().zip(&word).all(|(a, b)| a == b || *a == '?')
         })
     };
-    let mut found = HULL_WORDS.iter().filter(|h| fits(h.1)).map(|h| h.0);
-    let hull = found.next()?;
-    found.next().is_none().then_some(hull)
+    let mut found: Vec<&str> = HULL_WORDS.iter().filter(|h| fits(h.1)).map(|h| h.0).collect();
+    // An Alpha Wolf's name holds the plain Wolf's word too.
+    if found.contains(&"wolf22") {
+        found.retain(|h| *h != "wolf");
+    }
+    (found.len() == 1).then(|| found[0])
 }
 
 #[cfg(test)]
@@ -132,7 +137,9 @@ mod tests {
         assert_eq!(hull_of("ANVL Arrow 200000004073"), Some("arrow"));
         assert_eq!(hull_of("AEGS_Gladius_Valiant_9772"), Some("gladius"));
         assert_eq!(hull_of("ANVL Hornet F7A Mk2 200000442745"), Some("hornet"));
-        assert_eq!(hull_of("KRIG L22 AlphaWolf 1"), Some("wolf"));
+        assert_eq!(hull_of("KRIG L22 AlphaWolf 1"), Some("wolf22"));
+        assert_eq!(hull_of("KRIG_L22_Alpha?olf_200000444422"), Some("wolf22"));
+        assert_eq!(hull_of("KRIG L21 Wolf 7"), Some("wolf"));
         assert_eq!(hull_of("AEGS Idris P 5"), Some("idris"));
         // Letters the reader could not make out.
         assert_eq!(hull_of("??VL Arrow 200000004073"), Some("arrow"));

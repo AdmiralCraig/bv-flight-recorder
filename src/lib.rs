@@ -9,5 +9,6 @@ pub mod reader;
 pub mod readout;
 pub mod session;
 pub mod spin;
+pub mod tall;
 pub mod timeline;
 pub mod update;

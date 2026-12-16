@@ -32,7 +32,7 @@ pilot, and they are joined into one replay.
 | `clock` | Optional. `utc` means every `t` is Unix time in seconds. Files picked together then line up by the clock, and are refused if they were not made at the same time. Without it, files picked together all start at once. |
 | `zone` | Optional. The name of the space the positions are measured in. Files picked together must share it. |
 | `origin` | Optional. Subtracted from every position. Without it the scene is centred on where the ships start. |
-| `hull` | Optional. One of `gladius`, `buccaneer`, `arrow`, `hornet`, `wolf`, `m80`, `meteor`, `mantis`, `perseus`, `polaris`, `idris`. |
+| `hull` | Optional. One of `gladius`, `buccaneer`, `arrow`, `hornet`, `wolf` (the L-21), `wolf22` (the L-22 Alpha Wolf), `m80`, `meteor`, `mantis`, `perseus`, `polaris`, `idris`. |
 | `team` | Optional. `blue` or `red`. Sets the colour when `color` is absent, and decides who shoots at whom (below). The team can also be set on each ship after import. |
 | `gun` | Optional. The guns the ship carries: `panther` (CF repeaters), `ndb` (NDBs) or `m5a` (M cannons). Without it the ship fires CF repeaters. It can also be changed on each ship after import. |
 | `color` | Optional. Six digit hex colour. |

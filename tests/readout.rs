@@ -146,21 +146,43 @@ fn resized(bits: &[u8], scale: f32) -> (Vec<u8>, usize, usize) {
     (rgba, width, height)
 }
 
-/// The game sizes the text by the height of its window. Windows higher than 1440 read the same.
+/// A screenshot 5120 by 2160, as a pilot with a 5K screen sent it: the top right corner, 1080 wide, each
+/// pixel as bright as its dimmest channel, and only the rows the position lines are in (0 to 111 and
+/// 428 to 496). It came as a JPEG, so it is rougher than what the recorder sees.
+fn tall_frame(width: usize) -> Vec<u8> {
+    const WIDE: usize = 1080;
+    let grey = std::fs::read(format!("{}/tests/readout/tall2160.grey", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut rgba = vec![12u8; width * 2160 * 4];
+    for (i, row) in grey.chunks_exact(WIDE).enumerate() {
+        let y = if i < 112 { i } else { 428 + i - 112 };
+        for (x, &v) in row.iter().enumerate() {
+            let at = (y * width + width - WIDE + x) * 4;
+            rgba[at..at + 3].fill(v);
+        }
+    }
+    rgba
+}
+
+/// The game sizes the text by the height of its window. A window 2160 high reads, whatever its width.
 #[test]
-fn reads_higher_windows() {
-    for scale in [1.5, 2.0, 1.25] {
-        for n in [2, 6] {
-            let (rgba, width, height) = resized(&shot(n), scale);
-            let frame = Frame { rgba: &rgba, width: width as u32, height: height as u32 };
-            let want = Readout::new().read(&Frame { rgba: &self::frame(&shot(n), 2560, 1440), width: 2560, height: 1440 }).unwrap();
-            // The search is spread over a few frames, then every frame reads.
-            let mut reader = Readout::new();
-            let found = (0..8).filter_map(|_| reader.read(&frame)).last();
-            assert_eq!(found.as_ref(), Some(&want), "shot {n} at {scale}");
-            let start = std::time::Instant::now();
-            assert_eq!(reader.read(&frame).as_ref(), Some(&want), "shot {n} at {scale}, once found");
-            println!("{scale} times as high, found: {:?} a frame", start.elapsed());
+fn reads_a_window_2160_high() {
+    for width in [5120, 3840] {
+        let rgba = tall_frame(width);
+        let frame = Frame { rgba: &rgba, width: width as u32, height: 2160 };
+        let mut reader = Readout::new();
+        // The search is spread over some frames, then every frame reads.
+        let found = (0..40).filter_map(|_| reader.read(&frame)).last().expect("the text is found");
+        assert_eq!(found.zone.as_deref(), Some("OOC_Stanton_2a_Cellin"));
+        assert_eq!(found.pos, [9411.47, -417.6303 * 1000.0, 202.2109 * 1000.0]);
+        assert_eq!(found.system, Some([-18987278.0438 * 1000.0, -2708757.5409 * 1000.0, 202.2109 * 1000.0]));
+        assert_eq!(found.view, Some([-32.0, 11.0, 7.0]));
+        assert_eq!(found.ship.as_deref(), Some("KRIG L22 AlphaWolf 200000444422"));
+        assert!(!found.out);
+        let start = std::time::Instant::now();
+        assert_eq!(reader.read(&frame), Some(found));
+        println!("2160 high, {width} wide, once found: {:?} a frame", start.elapsed());
+        for line in reader.lines(&frame) {
+            println!("  {line}");
         }
     }
 }

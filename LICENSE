@@ -19,6 +19,9 @@ permission given here.
 The libraries this program is built from belong to their authors and stay under their own licences,
 which are listed in Cargo.lock by package and published with each package on crates.io.
 
+The program carries the typeface DejaVu Sans Mono (assets/DejaVuSansMono.ttf), which stays under its
+own licence: assets/DejaVu-LICENSE.txt.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
 NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
