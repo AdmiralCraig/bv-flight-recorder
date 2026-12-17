@@ -82,7 +82,29 @@ pub const HULLS: &[(&str, &str)] = &[
 ];
 
 /// Guns the whiteboard knows the bolt speed of, by family, as `(id, label)`.
-pub const GUNS: &[(&str, &str)] = &[("panther", "CF Repeaters"), ("ndb", "NDBs"), ("m5a", "M Cannons")];
+pub const GUNS: &[(&str, &str)] = &[
+    ("panther", "CF Repeaters"),
+    ("ndb", "NDBs"),
+    ("m5a", "M Cannons"),
+    ("relentless", "Relentless Gatlings"),
+    ("axiom", "Axiom Repeaters"),
+];
+
+/// The guns a hull can carry, the one it leaves the factory with first. The Wolves' guns are built in:
+/// either Wolf takes the other's, and neither they nor any other hull can swap with the rest.
+pub fn guns_for(hull: &str) -> &'static [&'static str] {
+    match hull {
+        "wolf" => &["relentless", "axiom"],
+        "wolf22" => &["axiom", "relentless"],
+        _ => &["panther", "ndb", "m5a"],
+    }
+}
+
+/// The gun to record for a hull: the one picked if the hull can carry it, else the hull's own.
+pub fn gun_of(hull: &str, picked: &str) -> &'static str {
+    let fits = guns_for(hull);
+    fits.iter().find(|g| **g == picked).unwrap_or(&fits[0])
+}
 
 /// What each hull is called inside the game's own name for the ship, such as `ANVL_Arrow_200000004073`.
 const HULL_WORDS: &[(&str, &str)] = &[
@@ -123,6 +145,15 @@ pub fn hull_of(ship: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hull_only_takes_its_own_guns() {
+        assert_eq!(gun_of("wolf", "panther"), "relentless");
+        assert_eq!(gun_of("wolf", "axiom"), "axiom");
+        assert_eq!(gun_of("wolf22", "ndb"), "axiom");
+        assert_eq!(gun_of("gladius", "axiom"), "panther");
+        assert_eq!(gun_of("gladius", "ndb"), "ndb");
+    }
+
     use super::*;
 
     #[test]

@@ -34,7 +34,7 @@ pilot, and they are joined into one replay.
 | `origin` | Optional. Subtracted from every position. Without it the scene is centred on where the ships start. |
 | `hull` | Optional. One of `gladius`, `buccaneer`, `arrow`, `hornet`, `wolf` (the L-21), `wolf22` (the L-22 Alpha Wolf), `m80`, `meteor`, `mantis`, `perseus`, `polaris`, `idris`. |
 | `team` | Optional. `blue` or `red`. Sets the colour when `color` is absent, and decides who shoots at whom (below). The team can also be set on each ship after import. |
-| `gun` | Optional. The guns the ship carries: `panther` (CF repeaters), `ndb` (NDBs) or `m5a` (M cannons). Without it the ship fires CF repeaters. It can also be changed on each ship after import. |
+| `gun` | Optional. The guns the ship carries: `panther` (CF repeaters), `ndb` (NDBs) or `m5a` (M cannons), and on the two Wolves only `relentless` (Relentless gatlings) or `axiom` (Axiom repeaters). The Wolves' guns are built in, so a Wolf takes neither of the first three and no other hull takes a Wolf's. Without it, or with guns the hull cannot carry, the ship fires its own: Relentless gatlings on the L-21, Axiom repeaters on the L-22, CF repeaters on the rest. It can also be changed on each ship after import. |
 | `color` | Optional. Six digit hex colour. |
 | `lost` | Optional. The time, on the same clock as `t`, when the ship was destroyed. The replay ends the ship there with an explosion. |
 | `t` | Seconds. Any spacing; samples are sorted, smoothed and resampled to 20 a second. |

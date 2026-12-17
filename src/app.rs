@@ -9,7 +9,7 @@ use std::{fs, thread};
 use bv_recorder::reader::{Frame, Reader};
 use bv_recorder::readout::Readout;
 use bv_recorder::session::{Session, file_name, stamp};
-use bv_recorder::timeline::{GUNS, HULLS, hull_of};
+use bv_recorder::timeline::{GUNS, HULLS, gun_of, guns_for, hull_of};
 use bv_recorder::update::{LATEST, RELEASES, newer};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -178,7 +178,7 @@ fn switch(s: &mut Shared, lost: bool) {
             let name = if s.prefs.pilot.trim().is_empty() { "Pilot" } else { s.prefs.pilot.trim() };
             let mut timeline = done.timeline(name, &s.prefs.hull, &s.prefs.team);
             for ship in &mut timeline.ships {
-                ship.gun = Some(s.prefs.gun.clone());
+                ship.gun = Some(gun_of(&ship.hull, &s.prefs.gun).to_string());
             }
             let nose = if timeline.ships[0].samples.iter().any(|x| x.q.is_some()) {
                 "with nose direction"
@@ -510,10 +510,15 @@ impl eframe::App for App {
                 ui.weak("Set from the game when a recording starts.");
                 ui.end_row();
                 ui.label("Guns");
-                let label = GUNS.iter().find(|g| g.0 == s.prefs.gun).map_or("CF Repeaters", |g| g.1);
-                egui::ComboBox::from_id_salt("gun").selected_text(label).show_ui(ui, |ui| {
-                    for (id, name) in GUNS {
-                        ui.selectable_value(&mut s.prefs.gun, id.to_string(), *name);
+                // Only the guns this hull can carry are offered, and a pick that no longer fits gives way.
+                let fits = guns_for(&s.prefs.hull);
+                if !fits.contains(&s.prefs.gun.as_str()) {
+                    s.prefs.gun = fits[0].to_string();
+                }
+                let name = |id: &str| GUNS.iter().find(|g| g.0 == id).map_or("", |g| g.1);
+                egui::ComboBox::from_id_salt("gun").selected_text(name(&s.prefs.gun)).show_ui(ui, |ui| {
+                    for id in fits {
+                        ui.selectable_value(&mut s.prefs.gun, id.to_string(), name(id));
                     }
                 });
                 ui.end_row();
