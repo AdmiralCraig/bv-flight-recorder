@@ -32,6 +32,10 @@ const SAMPLE_EVERY: Duration = Duration::from_millis(100);
 const STALL: Duration = Duration::from_secs(5);
 /// How long a recording may run without a position before the pilot is told.
 const BLIND: Duration = Duration::from_secs(5);
+/// How long a recording goes without a position before a picture of the game is kept to show why.
+const BLIND_FOR: Duration = Duration::from_secs(1);
+/// The most such pictures kept in one recording.
+const BLIND_FRAMES: u32 = 6;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Prefs {
@@ -64,6 +68,8 @@ struct Shared {
     /// The hull last read from the game's own name for the ship, so the choice is only made for the pilot once a ship.
     seen_hull: Option<&'static str>,
     want_frame: bool,
+    /// Pictures kept in this recording because the read-out could not be read.
+    blind_frames: u32,
     /// Titles of the windows that are open, for picking the game by hand when it is not found.
     titles: Vec<String>,
     /// A window title picked by hand.
@@ -164,6 +170,7 @@ fn switch(s: &mut Shared, lost: bool) {
     match s.session.take() {
         None => {
             s.session = Some(Session::new(now()));
+            s.blind_frames = 0;
             s.note = "Recording.".into();
             say(STARTED, &[880, 1320]);
         }
@@ -192,8 +199,12 @@ fn switch(s: &mut Shared, lost: bool) {
                 Err(_) => say(ERROR, &[330, 220]),
             }
             let lost = if done.lost.is_some() { ", ending with the ship lost," } else { "" };
+            let blind = match s.blind_frames {
+                0 => String::new(),
+                n => format!(" The read-out was lost {n} time(s): a picture of each is in the frames folder."),
+            };
             s.note = match saved {
-                Ok(()) => format!("Saved {} fixes {nose}{lost} to {}", done.len(), path.display()),
+                Ok(()) => format!("Saved {} fixes {nose}{lost} to {}.{blind}", done.len(), path.display()),
                 Err(e) => format!("Could not save the recording: {e}"),
             };
         }
@@ -209,6 +220,8 @@ struct Watcher {
     looked: Instant,
     /// The clock time of the first picture and Windows' own stamp on it, in ten-millionths of a second.
     anchor: Option<(f64, i64)>,
+    /// Since when no position has been read in this recording, and whether a picture of that gap is already kept.
+    blind: Option<(Instant, bool)>,
 }
 
 impl GraphicsCaptureApiHandler for Watcher {
@@ -223,7 +236,7 @@ impl GraphicsCaptureApiHandler for Watcher {
             s.frames = 0;
             s.reader = reader.ready();
         }
-        Ok(Watcher { hub: ctx.flags, reader, scratch: Vec::new(), looked: Instant::now(), anchor: None })
+        Ok(Watcher { hub: ctx.flags, reader, scratch: Vec::new(), looked: Instant::now(), anchor: None, blind: None })
     }
 
     fn on_frame_arrived(
@@ -250,7 +263,11 @@ impl GraphicsCaptureApiHandler for Watcher {
                 Err(e) => format!("Could not save the frame: {e}"),
             };
         }
-        if !recording || self.looked.elapsed() < SAMPLE_EVERY.mul_f32(0.8) {
+        if !recording {
+            self.blind = None;
+            return Ok(());
+        }
+        if self.looked.elapsed() < SAMPLE_EVERY.mul_f32(0.8) {
             return Ok(());
         }
         self.looked = Instant::now();
@@ -263,11 +280,15 @@ impl GraphicsCaptureApiHandler for Watcher {
             }
             Err(_) => now(),
         };
-        let buffer = frame.buffer()?;
-        let (width, height) = (buffer.width(), buffer.height());
-        let rgba = buffer.as_nopadding_buffer(&mut self.scratch);
-        let fix = self.reader.read(&Frame { rgba, width, height });
+        let fix = {
+            let buffer = frame.buffer()?;
+            let (width, height) = (buffer.width(), buffer.height());
+            let rgba = buffer.as_nopadding_buffer(&mut self.scratch);
+            self.reader.read(&Frame { rgba, width, height })
+        };
         let mut s = lock(&self.hub);
+        // Blind is a picture with no position in it, or one whose position had to be thrown away.
+        let mut missed = fix.is_none();
         if let Some(fix) = &fix {
             s.last_fix = Some(Instant::now());
             // The read-out names the ship, so the pilot does not have to. Set once a ship, so a choice made by hand after that stands.
@@ -276,13 +297,32 @@ impl GraphicsCaptureApiHandler for Watcher {
                 s.prefs.hull = hull.into();
             }
             if let Some(session) = s.session.as_mut() {
+                let dropped = session.dropped;
                 session.push(at, fix);
+                missed = session.dropped != dropped;
             }
         }
         // A pilot whose ship is gone has other things on their mind than the stop button.
         if s.session.as_ref().is_some_and(|x| x.over(at)) {
             switch(&mut s, true);
             s.note = format!("Ship lost, so the recording ended itself. {}", s.note);
+        }
+        // A gap in a recording cannot be explained afterwards, so keep one picture of each long one to show
+        // what could not be read. Only a few a recording: each is a whole screen.
+        if !missed {
+            self.blind = None;
+            return Ok(());
+        }
+        let (since, kept) = *self.blind.get_or_insert((Instant::now(), false));
+        if kept || since.elapsed() < BLIND_FOR || s.session.is_none() || s.blind_frames >= BLIND_FRAMES {
+            return Ok(());
+        }
+        self.blind = Some((since, true));
+        let dir = s.home.join("frames");
+        drop(s);
+        let path = dir.join(format!("lost_{}.png", stamp(now())));
+        if fs::create_dir_all(&dir).is_ok() && frame.save_as_image(&path, ImageFormat::Png).is_ok() {
+            lock(&self.hub).blind_frames += 1;
         }
         Ok(())
     }
@@ -642,6 +682,7 @@ pub fn run() -> eframe::Result {
         last_fix: None,
         seen_hull: None,
         want_frame: false,
+        blind_frames: 0,
         titles: Vec::new(),
         pick: None,
         restart: false,

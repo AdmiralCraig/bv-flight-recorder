@@ -36,7 +36,13 @@ A voice warns you five seconds into a recording that is reading no position, whi
 means `r_DisplayInfo 3` is not on. Another says so when a recording or a test frame was not saved.
 
 "Save a test frame" saves one picture of the game window to `frames`, exactly as the
-recorder sees it. That is the only time a picture is kept.
+recorder sees it.
+
+While recording, if no position can be read for more than a second, one picture of the game
+window is kept in `frames` as `lost_...png`, at most six a recording. It shows what the recorder
+could not read, so the gap can be fixed. These are the only times a picture is kept. Pictures
+stay on your computer: nothing is sent anywhere. They show your whole game window, so look
+before you share one.
 
 The program is not signed yet, so Windows will warn about an unknown publisher the first time.
 
